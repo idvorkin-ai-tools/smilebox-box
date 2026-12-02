@@ -1495,7 +1495,7 @@ let lastVideoTime = -1
 let faceBox = null // last face box, in video pixels
 let autoCapture = false
 try {
-  autoCapture = localStorage.getItem('smilebox.autoCapture') === 'on'
+  autoCapture = localStorage.getItem('smilebox.autoCapture') !== 'off'  // on by default (Igor 2026-12-02); someone else's box still waits for Join or the switch
 } catch (e) {}
 const debug = { status: 'starting', camera: '-', model: '-', face: '-', smile: 0, frown: 0, happy: 0, shown: 0 }
 
