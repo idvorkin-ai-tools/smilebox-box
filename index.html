@@ -1386,7 +1386,8 @@ async function uploadSmile(blob) {
   try {
     await boxApi(`/boxes/${share.id}/smiles`, { method: 'POST', body: blob, headers: { 'Content-Type': 'image/jpeg' } })
   } catch (e) {
-    if (e.status === 409) toast(`This box is full. It holds ${share.settings ? share.settings.max : 'its limit of'} smiles.`)
+    // The server's message names the cap as it is now; ours could be a poll behind.
+    if (e.status === 409) toast(e.message || 'This box is full.')
     else if (e.status === 403) boxGone()
     else if (e.status === 429) toast('Too many smiles at once. Wait a minute, then try again.')
     else toast("Your smile didn't reach the box. Check your connection and try again.")
