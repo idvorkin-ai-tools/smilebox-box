@@ -368,12 +368,35 @@ main {
   white-space: nowrap;
 }
 
-#undo-btn {
+/* "Remove my smile" and its short line, top centre. */
+#undo-row {
   position: absolute;
   top: 56px;
   left: 50%;
   z-index: 3;
   transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+
+#undo-row > * {
+  pointer-events: auto;
+}
+
+#undo-note {
+  padding: 3px 12px;
+  border-radius: 999px;
+  background: rgba(20, 16, 32, 0.72);
+  color: var(--sb-paper);
+  font-family: var(--sb-round);
+  font-size: 0.9rem;
+  white-space: nowrap;
+}
+
+#undo-btn {
   padding: 9px 18px;
   border: 2px solid #ffc83d;
   border-radius: 999px;
@@ -399,10 +422,7 @@ main {
 }
 
 #capture-btn {
-  position: absolute;
-  left: 12px;
-  bottom: 14px;
-  z-index: 2;
+  margin-bottom: 2px;
   padding: 12px 22px;
   border: none;
   border-radius: 999px;
@@ -419,14 +439,144 @@ main {
   background: var(--sb-sun);
 }
 
-/* The camera: a small picture-in-picture in the box's bottom-right corner,
-   with its face box and badge on top. */
-#camera-wrap {
+/* The capture side: along the box's bottom edge, the first-time notice and this visit's
+   smiles sit above the capture button and the camera. */
+#capture-side {
   position: absolute;
+  left: 12px;
   right: 12px;
   bottom: 12px;
   z-index: 2;
-  width: 30%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  pointer-events: none;
+}
+
+#capture-side > *,
+.sb-capture-row > * {
+  pointer-events: auto;
+}
+
+.sb-capture-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  pointer-events: none;
+}
+
+/* The first auto capture in a shared box: say plainly that it went in, and how to take it out. */
+#auto-notice {
+  padding: 14px 16px;
+  border: 2px solid var(--sb-sun);
+  border-radius: 18px;
+  background: rgba(34, 29, 51, 0.95);
+  color: var(--sb-paper);
+  font-family: var(--sb-round);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
+  animation: sb-rise 0.25s ease-out;
+}
+
+#auto-notice p {
+  margin: 0 0 12px;
+  font-size: 1.1rem;
+  line-height: 1.4;
+}
+
+.sb-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.sb-notice-actions button {
+  flex: 1 1 auto;
+  padding: 10px 16px;
+  border-radius: 999px;
+  font-size: 1rem;
+  white-space: nowrap;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+
+#notice-undo {
+  border: 2px solid var(--sb-sun);
+  background: transparent;
+  color: var(--sb-paper);
+}
+
+#notice-ok {
+  border: 2px solid var(--sb-sun);
+  background: var(--sb-sun);
+  color: var(--sb-ink);
+  font-weight: 600 !important;
+}
+
+@keyframes sb-rise {
+  from { opacity: 0; transform: translateY(8px); }
+}
+
+/* Smiles this tab added, each with its own remove, for as long as the server keeps the token. */
+#visit-smiles {
+  align-self: flex-end;
+  max-width: 100%;
+  padding: 8px 10px;
+  border-radius: 14px;
+  background: rgba(20, 16, 32, 0.72);
+  color: var(--sb-paper);
+  font-family: var(--sb-round);
+}
+
+.sb-visit-title {
+  margin-bottom: 6px;
+  font-size: 0.85rem;
+  color: var(--sb-mute);
+}
+
+#visit-list {
+  display: flex;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-x: auto;
+}
+
+#visit-list li {
+  flex: 0 0 64px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+#smile-box #visit-list img {
+  position: static;
+  display: block;
+  width: 64px;
+  height: 64px;
+  border-radius: 10px;
+  object-fit: cover;
+  opacity: 1;
+  transition: none;
+  background: var(--sb-ink-2);
+}
+
+#visit-list button {
+  padding: 4px 0;
+  border: 1px solid var(--sb-sun);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--sb-paper);
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+/* The camera: a small picture-in-picture in the box's bottom-right corner,
+   with its face box and badge on top. */
+#camera-wrap {
+  position: relative;
+  flex: 0 0 30%;
+  margin-left: auto;
   border: 2px solid var(--sb-sun);
   border-radius: 14px;
   overflow: hidden;
@@ -954,7 +1104,8 @@ main {
   #auto-btn .switch-track::after {
     transition: none;
   }
-  #smile-box.flash #smile-flash {
+  #smile-box.flash #smile-flash,
+  #auto-notice {
     animation: none;
   }
   .sb-load-face,
@@ -1008,13 +1159,31 @@ main {
     <div id="smile-flash"></div>
     <div id="smile-countdown" aria-live="polite"></div>
     <div id="smile-toast" role="status" aria-live="polite"></div>
-    <button id="undo-btn" type="button" hidden>Remove my smile (10)</button>
-    <div id="camera-wrap">
-      <video id="inputVideo" autoplay muted playsinline></video>
-      <canvas id="overlay"></canvas>
-      <div id="smile-banner"></div>
+    <div id="undo-row">
+      <button id="undo-btn" type="button" hidden>Remove my smile (10)</button>
+      <div id="undo-note" role="status" hidden>Added. Others can see it.</div>
     </div>
-    <button id="capture-btn" type="button" hidden>📸 Capture smile</button>
+    <div id="capture-side">
+      <div id="auto-notice" role="region" aria-labelledby="auto-notice-text" hidden>
+        <p id="auto-notice-text" aria-live="polite">Your smile was added to this Smilebox. Everyone with the box's link can see it.</p>
+        <div class="sb-notice-actions">
+          <button id="notice-undo" type="button">Remove my smile (10)</button>
+          <button id="notice-ok" type="button">Got it</button>
+        </div>
+      </div>
+      <div id="visit-smiles" hidden>
+        <div class="sb-visit-title" id="visit-title">Your smiles this visit</div>
+        <ul id="visit-list" aria-labelledby="visit-title"></ul>
+      </div>
+      <div class="sb-capture-row">
+        <button id="capture-btn" type="button" hidden>📸 Capture smile</button>
+        <div id="camera-wrap">
+          <video id="inputVideo" autoplay muted playsinline></video>
+          <canvas id="overlay"></canvas>
+          <div id="smile-banner"></div>
+        </div>
+      </div>
+    </div>
     <!-- ABOUT CARD: what people see when they scan a box's QR code. Edit the words freely. -->
     <div id="smile-about" hidden>
       <svg class="sb-arc" viewBox="0 0 132 66" aria-hidden="true"><path d="M8 8 Q66 92 124 8" fill="none" stroke="#ffc83d" stroke-width="12" stroke-linecap="round"/></svg>
@@ -1539,12 +1708,21 @@ function grabSmile() {
   return new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.85))
 }
 
-async function captureSmile() {
+// auto: the smile came from auto capture, not a tap (only the first-time notice cares).
+async function captureSmile(auto = false) {
+  try {
+    await captureAndStore(auto)
+  } finally {
+    noticePending = false // shown by now, or the capture failed: either way auto capture may go on
+  }
+}
+
+async function captureAndStore(auto) {
   const blob = await grabSmile()
   if (!blob) return
   if (share) {
     const kind = boxKind(share.id) // share can be gone after the upload's refresh
-    if (!(await uploadSmile(blob))) return
+    if (!(await uploadSmile(blob, auto))) return
     track('smile', kind)
   } else {
     await addSmile(blob) // the on-device box sends no count: "nothing uploaded" stays true
@@ -1578,7 +1756,8 @@ function setCountdown(text) {
 function updateAutoCapture(smiling, now) {
   if (now < capturedUntil) return // still showing "Captured!"
   const autoOn = autoCapture && (!share || manages() || sharedAutoOk)
-  if (!autoOn || !smiling || now < cooldownUntil) {
+  // Paused while the first-time notice is on its way or up, so no second smile goes in unseen.
+  if (!autoOn || !smiling || now < cooldownUntil || noticePending || noticeUp) {
     countdownStart = null // the smile dropped: reset quietly
     setCountdown('')
     return
@@ -1594,7 +1773,8 @@ function updateAutoCapture(smiling, now) {
   cooldownUntil = now + COOLDOWN_MS
   capturedUntil = now + 1200
   setCountdown('Captured! 😊')
-  captureSmile().catch(e => console.warn('Smilebox: auto capture failed', e))
+  if (share && !autoNoticeSeen) noticePending = true
+  captureSmile(true).catch(e => console.warn('Smilebox: auto capture failed', e))
 }
 
 function renderAutoSwitch() {
@@ -1618,6 +1798,7 @@ document.getElementById('auto-btn').addEventListener('click', () => {
 renderAutoSwitch()
 
 document.getElementById('capture-btn').addEventListener('click', () => {
+  if (noticeUp) closeNotice() // a tap means they've read it and are carrying on
   captureSmile().catch(e => console.warn('Smilebox: capture failed', e))
 })
 
@@ -1721,6 +1902,7 @@ async function refreshShared() {
   })
   renderBox()
   renderAdmin()
+  renderVisit()
   showDebug()
 }
 
@@ -1821,48 +2003,172 @@ function exitShared() {
   renderControls()
   renderAutoSwitch()
   renderBox()
+  renderVisit()
 }
 
-// "Remove my smile": the server hands back a single-use token for the smile just added, good
-// for a few seconds. It lives only here, in memory, and dies with the countdown.
+// "Remove my smile": the server hands back a single-use token for the smile just added. The page
+// offers it for undo_seconds (10) right away, then keeps it in "Your smiles this visit" for as
+// long as the server honours it (undo_window_seconds), in this tab's sessionStorage only.
 let undo = null // { boxId, id, token, until, timer }
+
+// The first auto capture in a shared box on this device shows a notice and pauses auto capture.
+let autoNoticeSeen = false
+try {
+  autoNoticeSeen = localStorage.getItem('smilebox.autoNoticeSeen') === '1'
+} catch (e) {}
+let noticePending = false // an auto capture is on its way to the notice
+let noticeUp = false
+
+function showNotice() {
+  noticeUp = true
+  autoNoticeSeen = true // in memory too, so blocked storage doesn't mean a notice every time
+  try {
+    localStorage.setItem('smilebox.autoNoticeSeen', '1')
+  } catch (e) {}
+  document.getElementById('auto-notice-text').textContent =
+    share && share.id === DEFAULT_BOX.id
+      ? 'Your smile was added to the shared Smilebox. Anyone who opens this site can see it.'
+      : "Your smile was added to this Smilebox. Everyone with the box's link can see it."
+  document.getElementById('auto-notice').hidden = false
+  document.getElementById('undo-row').hidden = true // the notice carries the button
+  renderVisit()
+}
+
+function closeNotice() {
+  if (!noticeUp) return
+  noticeUp = false
+  document.getElementById('auto-notice').hidden = true
+  document.getElementById('undo-row').hidden = false
+  renderVisit()
+}
+
+document.getElementById('notice-ok').addEventListener('click', closeNotice)
 
 function clearUndo() {
   if (undo) clearInterval(undo.timer)
   undo = null
   document.getElementById('undo-btn').hidden = true
+  document.getElementById('undo-note').hidden = true
+  closeNotice() // undone or expired: auto capture goes on
 }
 
-function offerUndo(boxId, added) {
+function offerUndo(boxId, added, auto) {
   clearUndo()
   const until = Date.now() + added.undo_seconds * 1000
   const btn = document.getElementById('undo-btn')
+  const noticeBtn = document.getElementById('notice-undo')
   const tick = () => {
     const left = Math.ceil((until - Date.now()) / 1000)
     if (left <= 0) return clearUndo()
-    btn.textContent = `Remove my smile (${left})`
+    btn.textContent = noticeBtn.textContent = `Remove my smile (${left})`
   }
   undo = { boxId, id: added.id, token: added.undo_token, until, timer: setInterval(tick, 250) }
   btn.hidden = false
   tick()
+  if (auto && noticePending) showNotice()
+  else document.getElementById('undo-note').hidden = false
 }
 
-document.getElementById('undo-btn').addEventListener('click', async () => {
-  if (!undo || !share || share.id !== undo.boxId) return clearUndo()
-  const { id, token } = undo
-  const kind = boxKind(share.id)
-  clearUndo()
+// This visit's smiles: { boxId: [{ id, token, until }] }, newest first. sessionStorage, so a
+// reload keeps them but they die with the tab; never localStorage.
+const VISIT_KEY = 'smilebox.visitSmiles'
+let visitSmiles = {}
+try {
+  visitSmiles = JSON.parse(sessionStorage.getItem(VISIT_KEY) || '{}') || {}
+} catch (e) {}
+let visitShown = ''
+
+function saveVisit() {
+  const now = Date.now()
+  for (const id of Object.keys(visitSmiles)) {
+    visitSmiles[id] = visitSmiles[id].filter(v => v.until > now)
+    if (!visitSmiles[id].length) delete visitSmiles[id]
+  }
   try {
-    await boxApi(`/boxes/${share.id}/smiles/${id}/undo`, { method: 'DELETE', headers: { 'X-Undo-Token': token } })
+    sessionStorage.setItem(VISIT_KEY, JSON.stringify(visitSmiles))
+  } catch (e) {}
+}
+
+function rememberVisit(boxId, added) {
+  // An older server keeps the token only for the 10 s prompt: then there is nothing to list.
+  if (!added.undo_window_seconds) return
+  const until = Date.now() + added.undo_window_seconds * 1000
+  visitSmiles[boxId] = [{ id: added.id, token: added.undo_token, until }, ...(visitSmiles[boxId] || [])]
+  saveVisit()
+}
+
+function forgetVisit(boxId, id) {
+  const entry = (visitSmiles[boxId] || []).find(v => v.id === id)
+  if (entry) visitSmiles[boxId] = visitSmiles[boxId].filter(v => v !== entry)
+  saveVisit()
+  return entry
+}
+
+function renderVisit() {
+  saveVisit() // drops expired tokens
+  const list = share ? visitSmiles[share.id] || [] : []
+  const el = document.getElementById('visit-smiles')
+  el.hidden = !list.length || noticeUp
+  const items = list.map(v => (share.smiles || []).find(s => s.id === v.id))
+  const shown = list.map((v, i) => v.id + (items[i] ? '+' : '')).join()
+  if (shown === visitShown) return
+  visitShown = shown
+  const ul = document.getElementById('visit-list')
+  ul.replaceChildren(
+    ...list.map((v, i) => {
+      const li = document.createElement('li')
+      const img = document.createElement('img')
+      img.alt = 'Your smile'
+      if (items[i]) smileUrl(items[i]).then(url => (img.src = url)).catch(() => {})
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.textContent = 'Remove'
+      btn.setAttribute('aria-label', 'Remove this smile from the box')
+      btn.addEventListener('click', () => removeMine(share.id, v.id, v.token))
+      li.append(img, btn)
+      return li
+    })
+  )
+}
+setInterval(renderVisit, 30000) // tokens expire while the page sits open
+
+// Every "Remove" (the 10 s button, the notice, the visit list) ends here. The token is single use.
+async function removeMine(boxId, id, token) {
+  if (!share || share.id !== boxId) return clearUndo()
+  const kind = boxKind(boxId)
+  if (undo && undo.id === id) clearUndo()
+  const entry = forgetVisit(boxId, id)
+  renderVisit()
+  try {
+    await boxApi(`/boxes/${boxId}/smiles/${id}/undo`, { method: 'DELETE', headers: { 'X-Undo-Token': token } })
     track('undo', kind)
     toast('Your smile is out of the box.', 2500)
   } catch (e) {
-    toast(e.status === 403 ? 'Too late to remove it. The box owner can still delete it.' : "Your smile wasn't removed. Try again.")
+    if (e.status === 403) {
+      toast('Too late to remove it. The box owner can still delete it.')
+    } else {
+      if (entry) rememberAgain(boxId, entry) // the token wasn't spent: keep it for another try
+      toast("Your smile wasn't removed. Try again.")
+    }
   }
   await refreshShared().catch(onShareError)
-})
+}
 
-async function uploadSmile(blob) {
+function rememberAgain(boxId, entry) {
+  visitSmiles[boxId] = [entry, ...(visitSmiles[boxId] || [])].sort((a, b) => b.until - a.until)
+  saveVisit()
+  renderVisit()
+}
+
+function removeOffered() {
+  if (!undo) return
+  removeMine(undo.boxId, undo.id, undo.token)
+}
+
+document.getElementById('undo-btn').addEventListener('click', removeOffered)
+document.getElementById('notice-undo').addEventListener('click', removeOffered)
+
+async function uploadSmile(blob, auto = false) {
   let added
   try {
     const res = await boxApi(`/boxes/${share.id}/smiles`, { method: 'POST', body: blob, headers: { 'Content-Type': 'image/jpeg' } })
@@ -1875,7 +2181,10 @@ async function uploadSmile(blob) {
     else toast("Your smile didn't reach the box. Check your connection and try again.")
     return false
   }
-  if (added.undo_token) offerUndo(share.id, added)
+  if (added.undo_token) {
+    rememberVisit(share.id, added)
+    offerUndo(share.id, added, auto)
+  }
   await refreshShared().catch(onShareError)
   return true
 }

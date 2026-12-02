@@ -79,6 +79,7 @@ The creator key and the creator account do not open existing boxes; a box made b
 
 - Anyone opening a box link, or the bare site, on a new device sees the about card ("Your smile will be shared with everyone who has this box's link"; for the shared Smilebox, "your smile will be shown to everyone who opens this site") and nothing is captured or uploaded until they tap "Join the box". Only a key the server confirms as the owner's skips the card.
 - Auto capture never uploads to someone else's box until the person has tapped on this visit (Join, or the Auto capture switch), even if they left it on in the local box.
+- The first auto capture in a shared box on a device shows a notice next to the camera ("Your smile was added to this Smilebox. Everyone with the box's link can see it.") with "Remove my smile" and "Got it", and auto capture pauses until it goes, so a first smile never goes in unnoticed. Later captures show "Added. Others can see it." beside the remove button.
 
 
 ## Abuse limits
@@ -113,7 +114,7 @@ Anyone with access to the Modal workspace can read the Volume, which means every
 - **The creator key stays in localStorage** so Igor unlocks a phone once. Storing it per session would be safer and more tedious.
 - **Anyone with the join link is a member.** A forwarded link or a photo of the QR works for whoever has it. Mitigation: the owner's "New join link", and keeping boxes small and short-lived.
 - **Members can download smiles.** Nothing technical stops a member saving the photos they can see; deleting a smile removes it from the server, not from anyone's device.
-- **A guest can take back a smile only in the first 10 seconds.** The upload returns a single-use undo token (stored only as a hash next to the smile, kept only in the page's memory) that removes that one smile within 10 s plus 5 s grace, with the box key; after that only the owner can delete it. **The owner key can't be rotated**: a leaked owner link means deleting the box.
+- **A guest can take back a smile only during the visit.** The upload returns a single-use undo token that removes that one smile, with the box key, for an hour (plus 5 s grace); after that only the owner can delete it. The server stores only its hash, next to the smile. A wrong token gets a 403; a late one gets a 403 and its hash is deleted. Undo calls count against the same write limit as before. The page offers "Remove my smile" for 10 s after each capture and lists the tab's smiles under "Your smiles this visit" for the rest of the hour. It keeps the tokens in that tab's sessionStorage, never localStorage: they survive a reload and die with the tab. A script that can read the origin's storage in that tab (see the shared-origin gap) could remove those smiles, and nothing else; the box key it needs is already in localStorage. **The owner key can't be rotated**: a leaked owner link means deleting the box.
 - **Owner key loss.** The owner key lives in the creating device's localStorage (and wherever the owner pasted the owner link). There is no recovery; an unmanaged box still expires.
 - **Rate limits are in memory, so they are weak.** The container scales to zero after 5 idle minutes and every restart or deploy resets the counts. Someone with many IPs can also spread requests out.
 - **No content moderation** beyond the owner's delete button.

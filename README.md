@@ -39,6 +39,7 @@ This repo holds both halves: the page (`index.html`, served by GitHub Pages) and
 | `analytics/umami_modal.py` | The self-hosted Umami (official `ghcr.io/umami-software/umami:3.5.0` image) on Modal, app `smilebox-umami` |
 | `analytics/make_secret.py` | Builds the Modal Secret `smilebox-umami` (Neon URLs, `APP_SECRET`) from `analytics/.env.local` without printing values |
 | `analytics/neon.ts`    | Neon project policy (`neon init` / `neon deploy`); `.env.local` it writes is gitignored |
+| `tests/capture_browser.cjs` | Capturing into a shared box: the first auto capture's notice pauses auto capture until "Got it", later ones show "Added. Others can see it.", "Your smiles this visit" removes with each smile's own token, and the on-device box shows none of it (Playwright, API stubbed, fake camera) |
 | `tests/umami_browser.cjs` | Usage counts: no Umami script while `UMAMI_WEBSITE_ID` is empty, and with it set no box id or key reaches Umami and the on-device box sends no smile (Playwright, all network stubbed) |
 
 ## Run the tests
@@ -73,7 +74,7 @@ MODAL_IMAGE_BUILDER_VERSION=2025.06 uvx modal deploy umami_modal.py
 
 The Umami image is Alpine, so the Modal image adds Alpine's own Python. It scales to zero; a cold start (start script, migration check, Neon wake) takes 20 to 30 seconds (a minute on the first deploy), and the tracker's request waits for it. To bump Umami, change `UMAMI_IMAGE`, redeploy, and diff the server's `/script.js` against `vendor/umami.js` (payload and `/api/send` must still match).
 
-The sign-in browser test: `NODE_PATH=<dir with playwright>/node_modules node tests/auth_browser.cjs`. Preview the page locally with `python3 -m http.server 4613` and open `http://localhost:4613/` (localhost is in the server's CORS list). The usage-count test: `NODE_PATH=<dir with playwright>/node_modules node tests/umami_browser.cjs`. The e2e test: `PAGE=http://localhost:4613/ CLIP=<face>.y4m NODE_PATH=<dir with playwright>/node_modules node tests/e2e_browser.cjs`; it never uploads to the shared Smilebox (its upload is blocked, and the owner view is mocked).
+The sign-in browser test: `NODE_PATH=<dir with playwright>/node_modules node tests/auth_browser.cjs`. Preview the page locally with `python3 -m http.server 4613` and open `http://localhost:4613/` (localhost is in the server's CORS list). The usage-count test: `NODE_PATH=<dir with playwright>/node_modules node tests/umami_browser.cjs`. The capture test: `NODE_PATH=<dir with playwright>/node_modules node tests/capture_browser.cjs [screenshot.png]`. The e2e test: `PAGE=http://localhost:4613/ CLIP=<face>.y4m NODE_PATH=<dir with playwright>/node_modules node tests/e2e_browser.cjs`; it never uploads to the shared Smilebox (its upload is blocked, and the owner view is mocked).
 
 ## API
 
@@ -86,7 +87,7 @@ Every box call sends its key in the `X-Box-Key` header: the join key (view and a
 | `POST /boxes/{id}/smiles`            | member or owner                | Adds a JPEG (body is the image, at most 200 KB)                                          |
 | `GET /boxes/{id}/smiles/{smile}`     | member or owner                | The image                                                                                |
 | `DELETE /boxes/{id}/smiles/{smile}`  | owner or manager               | Deletes one smile                                                                        |
-| `DELETE /boxes/{id}/smiles/{smile}/undo` | the uploader (box key + `X-Undo-Token`) | "Remove my smile": within 10 s of the upload, with the single-use token the upload returned |
+| `DELETE /boxes/{id}/smiles/{smile}/undo` | the uploader (box key + `X-Undo-Token`) | "Remove my smile": within an hour of the upload, with the single-use token the upload returned |
 | `PATCH /boxes/{id}`                  | owner or manager               | Sets `max_smiles` (1 to 500, default 100) and `when_full` (`reject` or `drop_oldest`)    |
 | `POST /boxes/{id}/join-key`          | owner or manager               | New join key; the old one stops working                                                  |
 | `DELETE /boxes/{id}`                 | owner                          | Deletes the box and every smile in it                                                    |

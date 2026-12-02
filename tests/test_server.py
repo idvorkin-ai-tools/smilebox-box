@@ -382,7 +382,7 @@ def test_health_sweeps_expired_boxes(tmp_path: Path, clock: Clock) -> None:
     assert not (tmp_path / "boxes" / box["box_id"]).exists()
 
 
-# ---- "Remove my smile": the uploader's 10-second undo ----
+# ---- "Remove my smile": the uploader's undo, offered for 10 s, good for an hour ----
 
 
 def undo(client: TestClient, box: dict[str, Any], key: str, smile_id: str, token: str) -> Response:
@@ -396,8 +396,16 @@ def listed(client: TestClient, box: dict[str, Any]) -> list[str]:
 def test_undo_inside_the_window(client: TestClient, clock: Clock) -> None:
     box = make_box(client)
     r = add(client, box, box["join_key"]).json()
-    assert r["undo_seconds"] == 10 and r["undo_token"]
+    assert r["undo_seconds"] == 10 and r["undo_window_seconds"] == 3600 and r["undo_token"]
     clock.t += 9
+    assert undo(client, box, box["join_key"], r["id"], r["undo_token"]).status_code == 200
+    assert listed(client, box) == []
+
+
+def test_undo_works_later_in_the_visit(client: TestClient, clock: Clock) -> None:
+    box = make_box(client)
+    r = add(client, box, box["join_key"]).json()
+    clock.t += 20 * 60  # long past the 10 s prompt, still this visit
     assert undo(client, box, box["join_key"], r["id"], r["undo_token"]).status_code == 200
     assert listed(client, box) == []
 
@@ -405,12 +413,23 @@ def test_undo_inside_the_window(client: TestClient, clock: Clock) -> None:
 def test_undo_has_a_little_grace_then_closes(client: TestClient, clock: Clock) -> None:
     box = make_box(client)
     a = add(client, box, box["join_key"]).json()
-    clock.t += 13  # inside the grace for network lag
+    clock.t += 3600 + 4  # inside the grace for network lag
     assert undo(client, box, box["join_key"], a["id"], a["undo_token"]).status_code == 200
     b = add(client, box, box["join_key"]).json()
-    clock.t += 16
+    clock.t += 3600 + 6
     assert undo(client, box, box["join_key"], b["id"], b["undo_token"]).status_code == 403
     assert listed(client, box) == [b["id"]]
+
+
+def test_a_late_undo_burns_the_token(client: TestClient, clock: Clock, tmp_path: Path) -> None:
+    box = make_box(client)
+    r = add(client, box, box["join_key"]).json()
+    clock.t += 3600 + 6
+    assert undo(client, box, box["join_key"], r["id"], r["undo_token"]).status_code == 403
+    assert not (tmp_path / "boxes" / box["box_id"] / f"{r['id']}.undo").exists()
+    clock.t -= 3600  # even if the clock went back, nothing is left to match
+    assert undo(client, box, box["join_key"], r["id"], r["undo_token"]).status_code == 403
+    assert listed(client, box) == [r["id"]]
 
 
 def test_undo_with_a_wrong_or_missing_token_is_403(client: TestClient) -> None:

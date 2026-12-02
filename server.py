@@ -97,7 +97,10 @@ SMILE_ID_RE = re.compile(r"^\d{13}-[0-9a-f]{6}$")
 KEY_HEADER = "X-Box-Key"
 CREATOR_HEADER = "X-Creator-Key"
 UNDO_HEADER = "X-Undo-Token"
-UNDO_SECONDS = 10  # the guest's "Remove my smile" window
+UNDO_SECONDS = 10  # how long the page offers "Remove my smile" right after a capture
+# How long the undo token keeps working: the page lists this visit's smiles and lets the guest
+# take any of them back for an hour. The token removes only its own smile, once.
+UNDO_WINDOW_SECONDS = 3600
 UNDO_GRACE_SECONDS = 5  # network lag between the tap and the server
 
 
@@ -482,8 +485,8 @@ def create_app(
                     remove_smile(box_id, old)
             smile_id = f"{int(clock() * 1000):013d}-{secrets.token_hex(3)}"
             (box_dir(box_id) / f"{smile_id}.jpg").write_bytes(jpeg)
-            # A single-use token that lets whoever uploaded this smile take it back for a few
-            # seconds. Only its hash is stored, next to the smile; it opens nothing else.
+            # A single-use token that lets whoever uploaded this smile take it back for
+            # UNDO_WINDOW_SECONDS. Only its hash is stored, next to the smile; it opens nothing else.
             undo_token = secrets.token_urlsafe(24)
             (box_dir(box_id) / f"{smile_id}.undo").write_text(_hash(undo_token))
             touch(box_id, meta, force=True)
@@ -493,6 +496,7 @@ def create_app(
             "created": int(smile_id[:13]) / 1000,
             "undo_token": undo_token,
             "undo_seconds": UNDO_SECONDS,
+            "undo_window_seconds": UNDO_WINDOW_SECONDS,
         }
 
     def remove_smile(box_id: str, smile_id: str) -> None:
@@ -529,14 +533,14 @@ def create_app(
     @app.delete("/boxes/{box_id}/smiles/{smile_id}/undo")
     def undo_smile(box_id: str, smile_id: str, request: Request) -> dict[str, str]:
         """The uploader takes a smile back: box key plus that smile's undo token, within
-        UNDO_SECONDS (+ grace) of the upload. Any failure is the same 403."""
+        UNDO_WINDOW_SECONDS (+ grace) of the upload. Any failure is the same 403."""
         with lock:
             meta, _ = authorize(request, box_id, need="member", action="write")
             offered = request.headers.get(UNDO_HEADER, "")
             undo_path = box_dir(box_id) / f"{smile_id}.undo"
             ok = False
             if SMILE_ID_RE.match(smile_id) and offered and undo_path.exists():
-                fresh = clock() - int(smile_id[:13]) / 1000 <= UNDO_SECONDS + UNDO_GRACE_SECONDS
+                fresh = clock() - int(smile_id[:13]) / 1000 <= UNDO_WINDOW_SECONDS + UNDO_GRACE_SECONDS
                 ok = fresh and _matches(offered, undo_path.read_text().strip())
                 if not fresh:
                     undo_path.unlink(missing_ok=True)  # expired: nothing left to try
