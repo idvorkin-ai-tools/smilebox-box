@@ -65,7 +65,7 @@ uv run python make_secret.py              # .env.local -> Modal Secret smilebox-
 MODAL_IMAGE_BUILDER_VERSION=2025.06 uvx modal deploy umami_modal.py
 ```
 
-The Umami image is Alpine, so the Modal image adds Alpine's own Python. It scales to zero; a cold start (start script, migration check, Neon wake) takes about 20 seconds (a minute on the first deploy), and the tracker's request waits for it. To bump Umami, change `UMAMI_IMAGE`, redeploy, and diff the server's `/script.js` against `vendor/umami.js` (payload and `/api/send` must still match).
+The Umami image is Alpine, so the Modal image adds Alpine's own Python. It scales to zero; a cold start (start script, migration check, Neon wake) takes 20 to 30 seconds (a minute on the first deploy), and the tracker's request waits for it. To bump Umami, change `UMAMI_IMAGE`, redeploy, and diff the server's `/script.js` against `vendor/umami.js` (payload and `/api/send` must still match).
 
 Preview the page locally with `python3 -m http.server 4613` and open `http://localhost:4613/` (localhost is in the server's CORS list). The usage-count test: `NODE_PATH=<dir with playwright>/node_modules node tests/umami_browser.cjs`. The e2e test: `PAGE=http://localhost:4613/ CLIP=<face>.y4m NODE_PATH=<dir with playwright>/node_modules node tests/e2e_browser.cjs`; it never uploads to the shared Smilebox (its upload is blocked, and the owner view is mocked).
 

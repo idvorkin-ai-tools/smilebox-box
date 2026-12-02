@@ -16,6 +16,8 @@ const KNOWN = /bootstrap\.bundle|recent-posts container not found|TensorFlow Lit
 async function newUser(browser, name) {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, permissions: ['camera'] })
   const page = await ctx.newPage()
+  // Keep test runs out of the live usage counts: answer Umami's /api/send locally.
+  await page.route('https://idvorkin--smilebox-umami.us-east.modal.run/**', r => r.fulfill({ contentType: 'application/json', body: '{}' }))
   page.errors = []
   page.on('console', m => { if (m.type() === 'error' && !KNOWN.test(m.text())) page.errors.push(`${name} console: ${m.text().slice(0, 160)}`) })
   page.on('pageerror', e => /bootstrap\.bundle/.test(e.stack || '') || page.errors.push(`${name} pageerror: ${(e.stack || e.message).slice(0, 400)}`))
