@@ -1,7 +1,10 @@
 import io
+from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from httpx import Response
 from PIL import Image
 
 import server
@@ -10,7 +13,9 @@ CREATOR = "test-creator-secret"
 ORIGIN = "https://idvork.in"
 
 
-def jpeg(color=(200, 120, 80), size=(64, 64), exif: bytes | None = None) -> bytes:
+def jpeg(
+    color: tuple[int, int, int] = (200, 120, 80), size: tuple[int, int] = (64, 64), exif: bytes | None = None
+) -> bytes:
     out = io.BytesIO()
     kwargs = {"exif": exif} if exif else {}
     Image.new("RGB", size, color).save(out, "JPEG", **kwargs)
@@ -18,35 +23,35 @@ def jpeg(color=(200, 120, 80), size=(64, 64), exif: bytes | None = None) -> byte
 
 
 class Clock:
-    def __init__(self):
+    def __init__(self) -> None:
         self.t = 1_800_000_000.0
 
-    def __call__(self):
+    def __call__(self) -> float:
         return self.t
 
 
 @pytest.fixture
-def clock():
+def clock() -> Clock:
     return Clock()
 
 
 @pytest.fixture
-def client(tmp_path, clock):
+def client(tmp_path: Path, clock: Clock) -> TestClient:
     app = server.create_app(tmp_path, clock=clock, creator_secret=CREATOR)
     return TestClient(app, headers={"Origin": ORIGIN})
 
 
-def make_box(client):
+def make_box(client: TestClient) -> dict[str, Any]:
     r = client.post("/boxes", headers={"X-Creator-Key": CREATOR})
     assert r.status_code == 201, r.text
     return r.json()
 
 
-def k(key):
+def k(key: str) -> dict[str, str]:
     return {"X-Box-Key": key}
 
 
-def add(client, box, key, data=None):
+def add(client: TestClient, box: dict[str, Any], key: str, data: bytes | None = None) -> Response:
     return client.post(
         f"/boxes/{box['box_id']}/smiles", content=data or jpeg(), headers={**k(key), "Content-Type": "image/jpeg"}
     )
@@ -55,7 +60,7 @@ def add(client, box, key, data=None):
 # ---- creating boxes ----
 
 
-def test_create_needs_creator_secret(client):
+def test_create_needs_creator_secret(client: TestClient) -> None:
     assert client.post("/boxes").status_code == 403
     assert client.post("/boxes", headers={"X-Creator-Key": "wrong"}).status_code == 403
     box = make_box(client)
@@ -63,12 +68,12 @@ def test_create_needs_creator_secret(client):
     assert box["max_smiles"] == 100 and box["when_full"] == "reject"
 
 
-def test_no_creator_secret_configured_means_nobody_creates(tmp_path):
+def test_no_creator_secret_configured_means_nobody_creates(tmp_path: Path) -> None:
     c = TestClient(server.create_app(tmp_path, creator_secret=""))
     assert c.post("/boxes", headers={"X-Creator-Key": ""}).status_code == 403
 
 
-def test_secrets_are_stored_only_as_hashes(client, tmp_path):
+def test_secrets_are_stored_only_as_hashes(client: TestClient, tmp_path: Path) -> None:
     box = make_box(client)
     meta = (tmp_path / "boxes" / box["box_id"] / "meta.json").read_text()
     assert box["join_key"] not in meta and box["owner_key"] not in meta
@@ -77,7 +82,7 @@ def test_secrets_are_stored_only_as_hashes(client, tmp_path):
 # ---- members and owners ----
 
 
-def test_member_adds_lists_and_fetches(client):
+def test_member_adds_lists_and_fetches(client: TestClient) -> None:
     box = make_box(client)
     r = add(client, box, box["join_key"])
     assert r.status_code == 201
@@ -90,14 +95,14 @@ def test_member_adds_lists_and_fetches(client):
     assert Image.open(io.BytesIO(img.content)).format == "JPEG"
 
 
-def test_owner_key_works_as_join_key(client):
+def test_owner_key_works_as_join_key(client: TestClient) -> None:
     box = make_box(client)
     assert add(client, box, box["owner_key"]).status_code == 201
     listing = client.get(f"/boxes/{box['box_id']}/smiles", headers=k(box["owner_key"])).json()
     assert listing["role"] == "owner"
 
 
-def test_bad_or_missing_key_is_403_and_unknown_box_looks_the_same(client):
+def test_bad_or_missing_key_is_403_and_unknown_box_looks_the_same(client: TestClient) -> None:
     box = make_box(client)
     url = f"/boxes/{box['box_id']}/smiles"
     assert client.get(url).status_code == 403
@@ -106,7 +111,7 @@ def test_bad_or_missing_key_is_403_and_unknown_box_looks_the_same(client):
     assert client.get("/boxes/../../etc/smiles", headers=k(box["join_key"])).status_code in (403, 404)
 
 
-def test_member_cannot_delete_or_administer(client):
+def test_member_cannot_delete_or_administer(client: TestClient) -> None:
     box = make_box(client)
     sid = add(client, box, box["join_key"]).json()["id"]
     bid = box["box_id"]
@@ -117,7 +122,7 @@ def test_member_cannot_delete_or_administer(client):
     assert client.post(f"/boxes/{bid}/join-key", headers=mk).status_code == 403
 
 
-def test_owner_deletes_a_smile_then_the_box(client):
+def test_owner_deletes_a_smile_then_the_box(client: TestClient) -> None:
     box = make_box(client)
     bid = box["box_id"]
     sid = add(client, box, box["join_key"]).json()["id"]
@@ -129,7 +134,7 @@ def test_owner_deletes_a_smile_then_the_box(client):
     assert client.get(f"/boxes/{bid}/smiles", headers=ok).status_code == 403
 
 
-def test_rotating_the_join_key_kills_the_old_link(client):
+def test_rotating_the_join_key_kills_the_old_link(client: TestClient) -> None:
     box = make_box(client)
     bid = box["box_id"]
     new = client.post(f"/boxes/{bid}/join-key", headers=k(box["owner_key"])).json()["join_key"]
@@ -142,7 +147,7 @@ def test_rotating_the_join_key_kills_the_old_link(client):
 # ---- uploads ----
 
 
-def test_upload_rejects_non_jpeg_and_oversize(client):
+def test_upload_rejects_non_jpeg_and_oversize(client: TestClient) -> None:
     box = make_box(client)
     png = io.BytesIO()
     Image.new("RGB", (8, 8)).save(png, "PNG")
@@ -152,7 +157,7 @@ def test_upload_rejects_non_jpeg_and_oversize(client):
     assert add(client, box, box["join_key"], big).status_code == 413
 
 
-def test_upload_strips_exif(client):
+def test_upload_strips_exif(client: TestClient) -> None:
     box = make_box(client)
     exif = Image.Exif()
     exif[0x010F] = "SecretCameraMaker"
@@ -162,7 +167,7 @@ def test_upload_strips_exif(client):
     assert b"SecretCameraMaker" not in img
 
 
-def test_cap_rejects_by_default(client):
+def test_cap_rejects_by_default(client: TestClient) -> None:
     box = make_box(client)
     bid = box["box_id"]
     assert client.patch(f"/boxes/{bid}", json={"max_smiles": 2}, headers=k(box["owner_key"])).status_code == 200
@@ -172,7 +177,7 @@ def test_cap_rejects_by_default(client):
     assert r.status_code == 409 and "full" in r.json()["error"]
 
 
-def test_cap_can_drop_oldest(client, clock):
+def test_cap_can_drop_oldest(client: TestClient, clock: Clock) -> None:
     box = make_box(client)
     bid = box["box_id"]
     ok = k(box["owner_key"])
@@ -186,7 +191,7 @@ def test_cap_can_drop_oldest(client, clock):
     assert listing["max_smiles"] == 2 and listing["when_full"] == "drop_oldest"
 
 
-def test_settings_are_validated(client):
+def test_settings_are_validated(client: TestClient) -> None:
     box = make_box(client)
     url = f"/boxes/{box['box_id']}"
     ok = k(box["owner_key"])
@@ -200,7 +205,7 @@ def test_settings_are_validated(client):
 # ---- expiry, CORS, rate limits ----
 
 
-def test_box_expires_after_30_idle_days(client, clock, tmp_path):
+def test_box_expires_after_30_idle_days(client: TestClient, clock: Clock, tmp_path: Path) -> None:
     box = make_box(client)
     bid = box["box_id"]
     clock.t += 29 * 86400
@@ -212,7 +217,7 @@ def test_box_expires_after_30_idle_days(client, clock, tmp_path):
     assert not (tmp_path / "boxes" / bid).exists()
 
 
-def test_sweep_deletes_expired_boxes(tmp_path, clock):
+def test_sweep_deletes_expired_boxes(tmp_path: Path, clock: Clock) -> None:
     app = server.create_app(tmp_path, clock=clock, creator_secret=CREATOR)
     c = TestClient(app)
     keep, old = make_box(c), make_box(c)
@@ -238,7 +243,7 @@ def test_sweep_deletes_expired_boxes(tmp_path, clock):
         ("http://127.0.0.1:4000", False),
     ],
 )
-def test_cors(client, origin, allowed):
+def test_cors(client: TestClient, origin: str, allowed: bool) -> None:
     r = client.options(
         "/boxes/x/smiles",
         headers={
@@ -250,12 +255,12 @@ def test_cors(client, origin, allowed):
     assert (r.headers.get("access-control-allow-origin") == origin) is allowed
 
 
-def test_errors_still_carry_cors_headers(client):
+def test_errors_still_carry_cors_headers(client: TestClient) -> None:
     r = client.get("/boxes/AAAAAAAAAAAAAAAA/smiles", headers=k("x"))
     assert r.status_code == 403 and r.headers["access-control-allow-origin"] == ORIGIN
 
 
-def test_rate_limit_per_ip(tmp_path):
+def test_rate_limit_per_ip(tmp_path: Path) -> None:
     app = server.create_app(
         tmp_path,
         creator_secret=CREATOR,
@@ -273,13 +278,13 @@ def test_rate_limit_per_ip(tmp_path):
 # ---- hardening from the 2026-12-01 security review ----
 
 
-def jpeg_bytes(**save_kwargs) -> bytes:
+def jpeg_bytes(**save_kwargs: Any) -> bytes:
     out = io.BytesIO()
     Image.new("RGB", (64, 64), (10, 200, 30)).save(out, "JPEG", **save_kwargs)
     return out.getvalue()
 
 
-def test_patch_checks_the_key_before_reading_the_body(client):
+def test_patch_checks_the_key_before_reading_the_body(client: TestClient) -> None:
     box = make_box(client)
     url = f"/boxes/{box['box_id']}"
     # No key: refused as 403 even though the body is far over the JSON cap, so it was never read.
@@ -289,20 +294,20 @@ def test_patch_checks_the_key_before_reading_the_body(client):
     assert client.patch(url, content=big, headers=k(box["owner_key"])).status_code == 413
 
 
-def test_declared_oversized_bodies_are_refused_unread(client):
+def test_declared_oversized_bodies_are_refused_unread(client: TestClient) -> None:
     box = make_box(client)
     for method, url in [("PATCH", f"/boxes/{box['box_id']}"), ("POST", f"/boxes/{box['box_id']}/smiles")]:
         r = client.request(method, url, headers={**k(box["owner_key"]), "Content-Length": str(10**9)}, content=b"x")
         assert r.status_code == 413
 
 
-def test_upload_without_a_key_is_403_before_the_body_counts(client):
+def test_upload_without_a_key_is_403_before_the_body_counts(client: TestClient) -> None:
     box = make_box(client)
     r = client.post(f"/boxes/{box['box_id']}/smiles", content=b"\xff\xd8\xff" + b"\0" * (server.MAX_BYTES + 10))
     assert r.status_code == 403
 
 
-def test_full_box_refuses_before_decoding(client):
+def test_full_box_refuses_before_decoding(client: TestClient) -> None:
     box = make_box(client)
     client.patch(f"/boxes/{box['box_id']}", json={"max_smiles": 1}, headers=k(box["owner_key"]))
     assert add(client, box, box["join_key"]).status_code == 201
@@ -310,21 +315,21 @@ def test_full_box_refuses_before_decoding(client):
     assert add(client, box, box["join_key"], b"not a jpeg").status_code == 409
 
 
-def test_many_scan_jpegs_are_refused_but_normal_progressive_is_fine(client):
+def test_many_scan_jpegs_are_refused_but_normal_progressive_is_fine(client: TestClient) -> None:
     box = make_box(client)
     assert add(client, box, box["join_key"], jpeg_bytes(progressive=True)).status_code == 201
     many_scans = jpeg_bytes().replace(b"\xff\xd9", b"\xff\xda" * 20 + b"\xff\xd9")
     assert add(client, box, box["join_key"], many_scans).status_code == 415
 
 
-def test_large_images_are_refused(client):
+def test_large_images_are_refused(client: TestClient) -> None:
     box = make_box(client)
     big = io.BytesIO()
     Image.new("RGB", (server.MAX_SIDE + 1, 8)).save(big, "JPEG")
     assert add(client, box, box["join_key"], big.getvalue()).status_code == 413
 
 
-def test_jpeg_comments_are_stripped(client):
+def test_jpeg_comments_are_stripped(client: TestClient) -> None:
     box = make_box(client)
     r = add(client, box, box["join_key"], jpeg_bytes(comment=b"Alice Smith 555-0100"))
     img = client.get(f"/boxes/{box['box_id']}/smiles/{r.json()['id']}", headers=k(box["join_key"]))
@@ -332,7 +337,7 @@ def test_jpeg_comments_are_stripped(client):
     assert img.headers["cache-control"] == "no-store"
 
 
-def test_box_expires_90_days_after_creation_however_busy(client, clock):
+def test_box_expires_90_days_after_creation_however_busy(client: TestClient, clock: Clock) -> None:
     box = make_box(client)
     for _ in range(9):
         clock.t += 10 * 86400
@@ -341,7 +346,7 @@ def test_box_expires_90_days_after_creation_however_busy(client, clock):
     assert client.get(f"/boxes/{box['box_id']}/smiles", headers=k(box["join_key"])).status_code == 403
 
 
-def test_strangers_cannot_use_up_guests_write_budget(tmp_path):
+def test_strangers_cannot_use_up_guests_write_budget(tmp_path: Path) -> None:
     limits = {"create": (5, 60), "write": (3, 60), "read": (50, 60), "denied": (3, 60)}
     app = server.create_app(tmp_path, creator_secret=CREATOR, rate_limits=limits)
     c = TestClient(app, client=("10.0.0.1", 1000))  # everyone on one party Wi-Fi
@@ -351,7 +356,7 @@ def test_strangers_cannot_use_up_guests_write_budget(tmp_path):
     assert add(c, box, box["join_key"]).status_code == 201
 
 
-def test_health_sweeps_expired_boxes(tmp_path, clock):
+def test_health_sweeps_expired_boxes(tmp_path: Path, clock: Clock) -> None:
     app = server.create_app(tmp_path, clock=clock, creator_secret=CREATOR)
     c = TestClient(app)
     box = make_box(c)
@@ -363,15 +368,15 @@ def test_health_sweeps_expired_boxes(tmp_path, clock):
 # ---- "Remove my smile": the uploader's 10-second undo ----
 
 
-def undo(client, box, key, smile_id, token):
+def undo(client: TestClient, box: dict[str, Any], key: str, smile_id: str, token: str) -> Response:
     return client.delete(f"/boxes/{box['box_id']}/smiles/{smile_id}/undo", headers={**k(key), "X-Undo-Token": token})
 
 
-def listed(client, box):
+def listed(client: TestClient, box: dict[str, Any]) -> list[str]:
     return [s["id"] for s in client.get(f"/boxes/{box['box_id']}/smiles", headers=k(box["owner_key"])).json()["smiles"]]
 
 
-def test_undo_inside_the_window(client, clock):
+def test_undo_inside_the_window(client: TestClient, clock: Clock) -> None:
     box = make_box(client)
     r = add(client, box, box["join_key"]).json()
     assert r["undo_seconds"] == 10 and r["undo_token"]
@@ -380,7 +385,7 @@ def test_undo_inside_the_window(client, clock):
     assert listed(client, box) == []
 
 
-def test_undo_has_a_little_grace_then_closes(client, clock):
+def test_undo_has_a_little_grace_then_closes(client: TestClient, clock: Clock) -> None:
     box = make_box(client)
     a = add(client, box, box["join_key"]).json()
     clock.t += 13  # inside the grace for network lag
@@ -391,7 +396,7 @@ def test_undo_has_a_little_grace_then_closes(client, clock):
     assert listed(client, box) == [b["id"]]
 
 
-def test_undo_with_a_wrong_or_missing_token_is_403(client):
+def test_undo_with_a_wrong_or_missing_token_is_403(client: TestClient) -> None:
     box = make_box(client)
     r = add(client, box, box["join_key"]).json()
     assert undo(client, box, box["join_key"], r["id"], "nope").status_code == 403
@@ -399,7 +404,7 @@ def test_undo_with_a_wrong_or_missing_token_is_403(client):
     assert listed(client, box) == [r["id"]]
 
 
-def test_one_guests_token_cannot_remove_another_guests_smile(client, clock):
+def test_one_guests_token_cannot_remove_another_guests_smile(client: TestClient, clock: Clock) -> None:
     box = make_box(client)
     mine = add(client, box, box["join_key"]).json()
     clock.t += 0.01
@@ -408,7 +413,7 @@ def test_one_guests_token_cannot_remove_another_guests_smile(client, clock):
     assert sorted(listed(client, box)) == sorted([mine["id"], theirs["id"]])
 
 
-def test_undo_token_is_single_use_and_needs_the_box_key(client):
+def test_undo_token_is_single_use_and_needs_the_box_key(client: TestClient) -> None:
     box = make_box(client)
     r = add(client, box, box["join_key"]).json()
     assert undo(client, box, "wrong-key", r["id"], r["undo_token"]).status_code == 403
@@ -416,7 +421,7 @@ def test_undo_token_is_single_use_and_needs_the_box_key(client):
     assert undo(client, box, box["join_key"], r["id"], r["undo_token"]).status_code == 403
 
 
-def test_undo_token_stored_only_as_a_hash(client, tmp_path):
+def test_undo_token_stored_only_as_a_hash(client: TestClient, tmp_path: Path) -> None:
     box = make_box(client)
     r = add(client, box, box["join_key"]).json()
     stored = (tmp_path / "boxes" / box["box_id"] / f"{r['id']}.undo").read_text()

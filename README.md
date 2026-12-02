@@ -29,6 +29,7 @@ This repo holds both halves: the page (`index.html`, served by GitHub Pages) and
 | `server.py`            | The whole API: storage, auth, limits, CORS. No Modal import.                      |
 | `modal_app.py`         | Deploys `server.py` on one Modal container with a Volume, plus a daily expiry job |
 | `tests/test_server.py` | API tests against a FastAPI `TestClient` and a temp directory                     |
+| `tests/test_types.py`  | Runs `ty check` over the repo, so the test run fails on a type error             |
 | `tests/e2e_browser.cjs` | Two-phone browser test of the live server through the Smilebox page (Playwright, fake camera) |
 
 ## Run the tests
@@ -36,6 +37,8 @@ This repo holds both halves: the page (`index.html`, served by GitHub Pages) and
 ```bash
 uv run pytest
 ```
+
+That includes `ty check` (`tests/test_types.py`). New and changed Python is fully type-annotated.
 
 ## Deploy
 

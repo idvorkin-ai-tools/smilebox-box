@@ -7,8 +7,12 @@ so the web container stays the Volume's only writer.
 """
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import modal
+
+if TYPE_CHECKING:
+    from fastapi import FastAPI
 
 app = modal.App("smilebox")
 volume = modal.Volume.from_name("smilebox-data", create_if_missing=True)
@@ -35,7 +39,7 @@ DATA = "/data"
 )
 @modal.concurrent(max_inputs=50)
 @modal.asgi_app(label="smilebox")
-def web():
+def web() -> "FastAPI":
     import os
 
     from server import create_app
@@ -49,10 +53,13 @@ def web():
 
 
 @app.function(image=image, schedule=modal.Cron("17 10 * * *"), timeout=120)
-def sweep_expired():
+def sweep_expired() -> None:
     """Daily: wake the web container, whose /health deletes boxes past their expiry.
     The server also refuses expired boxes on every request."""
     import urllib.request
 
-    with urllib.request.urlopen(web.get_web_url() + "/health", timeout=60) as r:
+    base = web.get_web_url()
+    if base is None:
+        raise RuntimeError("the web function has no URL; deploy it first")
+    with urllib.request.urlopen(base + "/health", timeout=60) as r:
         print("health", r.status)

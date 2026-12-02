@@ -22,8 +22,9 @@ import shutil
 import threading
 import time
 from collections import defaultdict, deque
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -81,7 +82,7 @@ def _matches(secret: str, stored_hash: str) -> bool:
 class RateLimiter:
     """Sliding-window counts per (ip, action). In memory: fine for one container."""
 
-    def __init__(self, limits: dict[str, tuple[int, int]], clock: Callable[[], float] = time.monotonic):
+    def __init__(self, limits: dict[str, tuple[int, int]], clock: Callable[[], float] = time.monotonic) -> None:
         self.limits = limits
         self.clock = clock
         self.hits: dict[tuple[str, str], deque[float]] = defaultdict(deque)
@@ -165,7 +166,7 @@ def create_app(
     app = FastAPI(title="smilebox", docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.middleware("http")
-    async def refuse_big_bodies(request: Request, call_next):
+    async def refuse_big_bodies(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
         # Refuse a declared oversized body before anything reads it. Handlers that read a body
         # also cap the bytes actually received, which covers chunked uploads with no length.
         try:
@@ -227,7 +228,7 @@ def create_app(
                 role = "owner"
             elif not need_owner and _matches(key, meta["join_hash"]):
                 role = "member"
-        if role is None:
+        if role is None or meta is None:  # role is only set when meta exists; this narrows meta
             limit(request, "denied")
             raise HTTPException(403, "no such box, or wrong key")
         if action:
@@ -272,13 +273,13 @@ def create_app(
     app.state.sweep = sweep
 
     @app.get("/health")
-    def health():
+    def health() -> dict[str, bool]:
         if clock() - last_sweep[0] > SWEEP_EVERY:
             sweep()
         return {"ok": True}
 
     @app.post("/boxes", status_code=201)
-    def create_box(request: Request):
+    def create_box(request: Request) -> dict[str, Any]:
         limit(request, "create")
         offered = request.headers.get(CREATOR_HEADER, "")
         if not creator_hash or not offered or not _matches(offered, creator_hash):
@@ -311,7 +312,7 @@ def create_app(
         }
 
     @app.get("/boxes/{box_id}/smiles")
-    def list_smiles(box_id: str, request: Request):
+    def list_smiles(box_id: str, request: Request) -> dict[str, Any]:
         with lock:
             meta, role = authorize(request, box_id, need_owner=False, action="read")
             touch(box_id, meta)
@@ -324,7 +325,7 @@ def create_app(
         }
 
     @app.post("/boxes/{box_id}/smiles", status_code=201)
-    async def add_smile(box_id: str, request: Request):
+    async def add_smile(box_id: str, request: Request) -> dict[str, Any]:
         # Order: key, then room in the box, then read the body (capped), then decode in a worker
         # thread. Strangers never get a body read, and a full box never gets a decode.
         def check() -> None:
@@ -339,7 +340,7 @@ def create_app(
         jpeg = await run_in_threadpool(clean_jpeg, data)
         return await run_in_threadpool(store_smile, request, box_id, jpeg)
 
-    def store_smile(request: Request, box_id: str, jpeg: bytes) -> dict:
+    def store_smile(request: Request, box_id: str, jpeg: bytes) -> dict[str, Any]:
         with lock:
             # Check the key again (uncounted): the box may have been deleted, or the join link
             # replaced, while the image was decoding.
@@ -372,7 +373,7 @@ def create_app(
         (box_dir(box_id) / f"{smile_id}.undo").unlink(missing_ok=True)
 
     @app.get("/boxes/{box_id}/smiles/{smile_id}")
-    def get_smile(box_id: str, smile_id: str, request: Request):
+    def get_smile(box_id: str, smile_id: str, request: Request) -> Response:
         with lock:
             authorize(request, box_id, need_owner=False, action="read")
             path = box_dir(box_id) / f"{smile_id}.jpg"
@@ -387,7 +388,7 @@ def create_app(
         )
 
     @app.delete("/boxes/{box_id}/smiles/{smile_id}")
-    def delete_smile(box_id: str, smile_id: str, request: Request):
+    def delete_smile(box_id: str, smile_id: str, request: Request) -> dict[str, str]:
         with lock:
             meta, _ = authorize(request, box_id, need_owner=True, action="write")
             path = box_dir(box_id) / f"{smile_id}.jpg"
@@ -399,7 +400,7 @@ def create_app(
         return {"deleted": smile_id}
 
     @app.delete("/boxes/{box_id}/smiles/{smile_id}/undo")
-    def undo_smile(box_id: str, smile_id: str, request: Request):
+    def undo_smile(box_id: str, smile_id: str, request: Request) -> dict[str, str]:
         """The uploader takes a smile back: box key plus that smile's undo token, within
         UNDO_SECONDS (+ grace) of the upload. Any failure is the same 403."""
         with lock:
@@ -420,7 +421,7 @@ def create_app(
         return {"deleted": smile_id}
 
     @app.patch("/boxes/{box_id}")
-    async def update_box(box_id: str, request: Request):
+    async def update_box(box_id: str, request: Request) -> dict[str, Any]:
         def check() -> None:
             with lock:
                 authorize(request, box_id, need_owner=True, action="write")
@@ -452,7 +453,7 @@ def create_app(
         return settings(meta)
 
     @app.post("/boxes/{box_id}/join-key")
-    def rotate_join_key(box_id: str, request: Request):
+    def rotate_join_key(box_id: str, request: Request) -> dict[str, str]:
         """New join link; the old one stops working at once."""
         with lock:
             meta, _ = authorize(request, box_id, need_owner=True, action="write")
@@ -463,14 +464,14 @@ def create_app(
         return {"join_key": join_key}
 
     @app.delete("/boxes/{box_id}")
-    def delete_box(box_id: str, request: Request):
+    def delete_box(box_id: str, request: Request) -> dict[str, str]:
         with lock:
             authorize(request, box_id, need_owner=True, action="write")
             delete_box_files(box_id)
         return {"deleted": box_id}
 
     @app.exception_handler(HTTPException)
-    async def http_error(request: Request, exc: HTTPException):
+    async def http_error(request: Request, exc: HTTPException) -> JSONResponse:
         return JSONResponse({"error": exc.detail}, status_code=exc.status_code)
 
     return app

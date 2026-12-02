@@ -13,6 +13,7 @@ dev = [
     "pytest>=8",
     "httpx>=0.27",
     "modal>=1.0",
+    "ty==1.0.0",
 ]
 
 [tool.uv]
@@ -21,6 +22,9 @@ package = false
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+
+[tool.ty.environment]
+python-version = "3.11"
 
 [tool.ruff]
 line-length = 120
