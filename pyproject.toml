@@ -28,3 +28,8 @@ python-version = "3.11"
 
 [tool.ruff]
 line-length = 120
+
+[tool.ruff.lint]
+# Every function carries parameter and return types (Any stays allowed).
+extend-select = ["ANN"]
+ignore = ["ANN401"]
