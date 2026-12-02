@@ -101,7 +101,7 @@ const status = (page, path, opts) => page.evaluate(async ([url, opts]) => (await
   await A.waitForFunction(() => share.settings.max === 2, null, { timeout: 10000 })
   await capture(B)
   await B.waitForFunction(() => /full/.test(document.getElementById('smile-toast').textContent), null, { timeout: 15000 })
-  check(await B.evaluate(() => share.smiles.length) === 2, 'cap enforced: B is told the box is full')
+  check(await B.evaluate(() => share.smiles.length === 2 && /2 smiles/.test(document.getElementById('smile-toast').textContent)), 'cap enforced: B is told the box is full, with the new cap')
   await B.screenshot({ path: `${DIR}/s6_box_full.png` })
 
   // A deletes one smile from the admin view; B sees it go on the next poll.
