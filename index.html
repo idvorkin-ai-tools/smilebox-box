@@ -57,6 +57,24 @@ body {
 .sb-foot a {
   color: #ffc83d;
 }
+.sb-top-links {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+#account-btn {
+  padding: 0;
+  border: none;
+  background: none;
+  color: #ffc83d;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+  max-width: 14em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 main {
   padding: 0 12px;
 }
@@ -91,7 +109,10 @@ main {
 <body>
 <header class="sb-top">
   <h1 class="sb-brand"><svg viewBox="0 0 60 30" aria-hidden="true"><path d="M4 4 Q30 44 56 4" fill="none" stroke="#ffc83d" stroke-width="6" stroke-linecap="round"/></svg>Smilebox</h1>
-  <a href="https://idvork.in/smilebox">The story</a>
+  <span class="sb-top-links">
+    <button id="account-btn" type="button" aria-controls="smile-account">Owner sign-in</button>
+    <a href="https://idvork.in/smilebox">The story</a>
+  </span>
 </header>
 <main>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600&display=swap">
@@ -733,6 +754,79 @@ main {
   }
 }
 
+/* Sign-in: for box owners and co-managers only. Guests never see more than the header link. */
+#smile-account {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+#smile-account .sb-row,
+.sb-managers-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+#smile-account input,
+.sb-managers-add input {
+  flex: 1 1 14em;
+  min-width: 0;
+  padding: 8px 12px;
+  border: 1.5px solid var(--sb-line);
+  border-radius: 999px;
+  background: var(--sb-ink-2);
+  color: var(--sb-paper);
+  font: inherit;
+}
+
+#account-or {
+  text-align: center;
+  font-size: 0.85rem;
+}
+
+#account-boxes,
+#admin-managers {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+#account-boxes li,
+#admin-managers li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 0;
+  border-top: 1px solid var(--sb-line);
+  color: var(--sb-paper);
+  overflow-wrap: anywhere;
+}
+
+#account-boxes li button,
+#admin-managers li button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.sb-managers {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--sb-line);
+}
+
+.sb-managers .sb-panel-title {
+  font-size: 1.1rem;
+  margin-bottom: 6px;
+}
+
+#account-error,
+#managers-error {
+  color: var(--sb-alarm);
+}
+
 @media (prefers-reduced-motion: reduce) {
   #smile-box img,
   #auto-btn .switch-track,
@@ -808,6 +902,32 @@ main {
     <button id="leave-btn" type="button" hidden>Leave this box</button>
   </div>
   <p id="smile-note">Your smiles stay on this device. Nothing is uploaded.</p>
+  <!-- OWNER SIGN-IN: owners and co-managers only. Guests join with a link and never sign in. -->
+  <section id="smile-account" class="sb-panel" hidden aria-label="Owner sign-in">
+    <div id="account-out">
+      <div class="sb-panel-title">Sign in to manage your boxes</div>
+      <p>For box owners and the people helping them. Guests never need to sign in.</p>
+      <div class="sb-row" style="margin-top:10px"><button id="google-btn" type="button" class="sb-primary">Continue with Google</button></div>
+      <p id="account-or">or get a code by email</p>
+      <form id="code-form" class="sb-row">
+        <input id="code-email" type="email" autocomplete="email" placeholder="you@example.com" aria-label="Email" required>
+        <button id="code-send" type="submit">Email me a code</button>
+      </form>
+      <form id="code-verify-form" class="sb-row" hidden>
+        <input id="code-input" inputmode="numeric" autocomplete="one-time-code" placeholder="Code from the email" aria-label="Code from the email" required>
+        <button type="submit" class="sb-primary">Sign in</button>
+        <button id="code-back" type="button">Different email</button>
+      </form>
+    </div>
+    <div id="account-in" hidden>
+      <div class="sb-panel-title" id="account-who"></div>
+      <p id="account-boxes-empty">No boxes on this account yet. Open a box with its owner link and tap "Link to my account", or ask its owner to add you.</p>
+      <ul id="account-boxes"></ul>
+      <div class="sb-row"><button id="signout-btn" type="button">Sign out</button></div>
+    </div>
+    <p id="account-error" role="alert"></p>
+  </section>
+  <!-- END OWNER SIGN-IN -->
   <section id="smile-share" class="sb-panel" hidden aria-label="Share this box">
     <div id="share-qr"></div>
     <div id="share-text">
@@ -834,7 +954,18 @@ main {
       <button id="admin-owner-link" type="button">Copy owner link</button>
       <button id="admin-delete-box" type="button" class="sb-danger">Delete this box</button>
     </div>
-    <p class="sb-hint">The owner link opens this view on another device. Keep it to yourself. A new join link stops the old link and QR code from working, for everyone.</p>
+    <p class="sb-hint" id="admin-hint">The owner link opens this view on another device. Keep it to yourself. A new join link stops the old link and QR code from working, for everyone.</p>
+    <div class="sb-managers" id="admin-people">
+      <div class="sb-panel-title">People who manage this box</div>
+      <p id="managers-note">Signed-in co-managers can delete smiles, change the cap and make a new join link. Only owners can delete the box or change who manages it.</p>
+      <ul id="admin-managers"></ul>
+      <form id="managers-form" class="sb-managers-add">
+        <input id="managers-email" type="email" placeholder="their@email.com" aria-label="Co-manager's email" required>
+        <button type="submit">Add co-manager</button>
+      </form>
+      <div class="sb-row" style="margin-top:8px"><button id="admin-claim" type="button" hidden>Link to my account</button></div>
+      <p id="managers-error" role="alert"></p>
+    </div>
   </section>
 </div>
 
@@ -943,6 +1074,35 @@ let linkKeys = null
 // Auto capture in someone else's box waits for a tap on this visit (Join, or the switch).
 let sharedAutoOk = false
 
+// ---- Owner sign-in (server.py relays to Neon Auth) ----
+// The server hands back its own session token: in the URL fragment after Google (never sent to a
+// server), or in the answer to an email code. It lives in localStorage like the box keys and rides
+// in the X-Session header. { session, email, creator } once /me has vouched for it.
+let account = loadJson('smilebox.account', null)
+const NONCE_KEY = 'smilebox.signinNonce'
+let signInNote = '' // what to tell someone coming back from Google
+function readSignInReturn() {
+  const hash = new URLSearchParams(location.hash.slice(1))
+  let expected = null
+  try {
+    expected = sessionStorage.getItem(NONCE_KEY)
+    sessionStorage.removeItem(NONCE_KEY)
+  } catch (e) {}
+  if (hash.has('session')) {
+    // Only a sign-in this tab started: a link carrying someone else's session (login CSRF) is ignored.
+    if (expected && hash.get('nonce') === expected) {
+      account = { session: hash.get('session'), email: '', creator: false }
+      saveJson('smilebox.account', account)
+    } else {
+      signInNote = "That sign-in link wasn't started on this device, so it was ignored."
+    }
+  } else if (hash.has('signin')) {
+    signInNote = hash.get('signin') === 'expired' ? 'Sign-in took too long. Try again.' : "Sign-in didn't work. Try again."
+  }
+  if (hash.has('session') || hash.has('signin')) history.replaceState(null, '', location.pathname + location.search)
+}
+readSignInReturn()
+
 // Returns the box id this link opens, 'missing' for a box link without a usable key, or null.
 function readBoxLink() {
   const params = new URLSearchParams(location.search)
@@ -976,6 +1136,8 @@ function readBoxLink() {
   return (entry && (entry.join || entry.owner)) || (linkKeys && linkKeys.id === id) ? id : 'missing'
 }
 const linkedBox = readBoxLink()
+// The ?box= id, even when this device holds no key for it (a signed-in co-manager may still open it).
+const linkedId = (id => (id && BOX_ID_RE.test(id) ? id : null))(new URLSearchParams(location.search).get('box'))
 // Pasting a box or creator link into a tab already on this page changes only the fragment: start over.
 window.addEventListener('hashchange', () => {
   if (/(^|[#&])(k|owner|creator)=/.test(location.hash)) location.reload()
@@ -1269,7 +1431,7 @@ function setCountdown(text) {
 
 function updateAutoCapture(smiling, now) {
   if (now < capturedUntil) return // still showing "Captured!"
-  const autoOn = autoCapture && (!share || share.role === 'owner' || sharedAutoOk)
+  const autoOn = autoCapture && (!share || manages() || sharedAutoOk)
   if (!autoOn || !smiling || now < cooldownUntil) {
     countdownStart = null // the smile dropped: reset quietly
     setCountdown('')
@@ -1290,12 +1452,12 @@ function updateAutoCapture(smiling, now) {
 }
 
 function renderAutoSwitch() {
-  const on = autoCapture && (!share || share.role === 'owner' || sharedAutoOk)
+  const on = autoCapture && (!share || manages() || sharedAutoOk)
   document.getElementById('auto-btn').setAttribute('aria-checked', String(on))
 }
 
 document.getElementById('auto-btn').addEventListener('click', () => {
-  if (share && share.role !== 'owner' && !sharedAutoOk) {
+  if (share && !manages() && !sharedAutoOk) {
     // In someone else's box auto capture is off until a tap on this visit; this is that tap.
     sharedAutoOk = true
     autoCapture = true
@@ -1357,11 +1519,15 @@ function setNote(text) {
   document.getElementById('smile-note').textContent = text
 }
 
-async function boxApi(path, { method = 'GET', body, headers = {}, key = share && share.key } = {}) {
+async function boxApi(path, { method = 'GET', body, headers = {}, key = share && share.key, session = true } = {}) {
   const res = await fetch(SMILEBOX_API + path, {
     method,
     body,
-    headers: { ...(key ? { 'X-Box-Key': key } : {}), ...headers },
+    headers: {
+      ...(key ? { 'X-Box-Key': key } : {}),
+      ...(session && account ? { 'X-Session': account.session } : {}),
+      ...headers,
+    },
   })
   if (!res.ok) {
     let message = res.statusText
@@ -1399,6 +1565,7 @@ async function refreshShared() {
   share.role = data.role
   renderAutoSwitch()
   share.settings = { max: data.max_smiles, hardMax: data.hard_max_smiles, whenFull: data.when_full }
+  share.managers = data.managers || null
   const old = new Map(share.smiles.map(s => [s.id, s]))
   share.smiles = data.smiles.map(s => old.get(s.id) || { key: `box-${s.id}`, id: s.id, url: null, sample: false })
   const kept = new Set(share.smiles.map(s => s.id))
@@ -1421,7 +1588,7 @@ function onShareError(e) {
 
 // 403 on a box we held a key for: the owner deleted it, it expired, or the join link was replaced.
 function boxGone() {
-  const owner = !!share.owner
+  const owner = !!share.owner || manages()
   delete boxKeys[share.id]
   saveJson('smilebox.boxes', boxKeys)
   exitShared()
@@ -1432,10 +1599,11 @@ function boxGone() {
   )
 }
 
-// What does the server say this key opens? 'owner', 'member', or null for nothing.
+// What does the server say this key opens? 'owner', 'member', or null for nothing. Asked without
+// the session, so the answer is about the key alone.
 async function keyRole(id, key) {
   try {
-    return (await (await boxApi(`/boxes/${id}/smiles`, { key })).json()).role
+    return (await (await boxApi(`/boxes/${id}/smiles`, { key, session: false })).json()).role
   } catch (e) {
     if (e.status === 403) return null
     throw e
@@ -1463,7 +1631,7 @@ async function adoptLinkKeys(id) {
 }
 
 async function enterShared(id) {
-  const entry = boxKeys[id]
+  const entry = boxKeys[id] || {} // no keys: a box this account manages
   share = { id, key: entry.owner || entry.join, owner: entry.owner || '', join: entry.join || '', role: null, settings: null, smiles: [] }
   app.dataset.mode = 'shared'
   loopPos = 0
@@ -1561,11 +1729,11 @@ function ownedBoxIds() {
 
 function renderControls() {
   const owned = ownedBoxIds()
-  document.getElementById('make-box-btn').hidden = !creatorKey || !!share
   document.getElementById('my-box-btn').hidden = !!share || owned.length === 0
   const leave = document.getElementById('leave-btn')
   leave.hidden = !share
-  leave.textContent = share && share.owner ? 'Back to my own smiles' : 'Leave this box'
+  leave.textContent = share && (share.owner || manages()) ? 'Back to my own smiles' : 'Leave this box'
+  document.getElementById('make-box-btn').hidden = !(creatorKey || (account && account.creator)) || !!share
 }
 
 // ---- Links and the QR code ----
@@ -1628,13 +1796,23 @@ async function copyText(text, button) {
 
 const tiles = new Map() // smile id -> tile element
 
+// Owners and signed-in co-managers get the admin view; only owners delete the box or change who manages it.
+function manages() {
+  return !!share && (share.role === 'owner' || share.role === 'manager')
+}
+
 function renderAdmin() {
   const panel = document.getElementById('smile-admin')
-  if (!share || share.role !== 'owner') {
+  if (!manages()) {
     panel.hidden = true
     return
   }
   panel.hidden = false
+  const owner = share.role === 'owner'
+  document.getElementById('admin-delete-box').hidden = !owner
+  document.getElementById('admin-owner-link').hidden = !share.owner
+  document.getElementById('admin-hint').hidden = !share.owner
+  renderManagers()
   const { max, hardMax, whenFull } = share.settings
   document.getElementById('admin-count').textContent = `${share.smiles.length} / ${max}`
   const maxInput = document.getElementById('admin-max')
@@ -1713,11 +1891,15 @@ document.getElementById('admin-full').addEventListener('change', e => {
 })
 
 document.getElementById('admin-rotate').addEventListener('click', async () => {
-  if (share.join && !confirm('Make a new join link? The old link and QR code stop working, for everyone who has them.')) return
+  // Only hashes of join keys are kept, so a device without the link can't show the old one: it makes a new one.
+  const ask = share.join
+    ? 'Make a new join link? The old link and QR code stop working, for everyone who has them.'
+    : "This device doesn't have the join link. Make a new one? Any join link or QR code already shared stops working."
+  if (!confirm(ask)) return
   try {
     const { join_key } = await (await boxApi(`/boxes/${share.id}/join-key`, { method: 'POST' })).json()
     share.join = join_key
-    boxKeys[share.id].join = join_key
+    boxKeys[share.id] = { ...(boxKeys[share.id] || {}), join: join_key, joined: true }
     saveJson('smilebox.boxes', boxKeys)
     renderShare()
     renderAdmin()
@@ -1766,7 +1948,8 @@ document.getElementById('make-box-btn').addEventListener('click', async e => {
   const button = e.currentTarget
   button.disabled = true
   try {
-    const res = await boxApi('/boxes', { method: 'POST', key: '', headers: { 'X-Creator-Key': creatorKey } })
+    // A signed-in creator account makes boxes it owns by account; the creator key is the break-glass way.
+    const res = await boxApi('/boxes', { method: 'POST', key: '', headers: creatorKey ? { 'X-Creator-Key': creatorKey } : {} })
     const box = await res.json()
     boxKeys[box.box_id] = { join: box.join_key, owner: box.owner_key, joined: true }
     saveJson('smilebox.boxes', boxKeys)
@@ -1775,16 +1958,238 @@ document.getElementById('make-box-btn').addEventListener('click', async e => {
     await enterShared(box.box_id)
     document.getElementById('smile-share').scrollIntoView({ behavior: 'smooth', block: 'center' })
   } catch (err) {
-    if (err.status === 403) {
+    if (err.status === 403 && creatorKey) {
       creatorKey = ''
       saveJson('smilebox.creator', undefined)
       setNote("This device can't make boxes: its creator link is wrong or out of date.")
+    } else if (err.status === 403) {
+      setNote("This account can't make boxes.")
     } else {
       toast("The box wasn't made. Check your connection and try again.")
     }
   } finally {
     button.disabled = false
     renderControls()
+  }
+})
+
+// ---- Owner sign-in and co-managers ----
+
+const accountPanel = document.getElementById('smile-account')
+function accountError(text) {
+  document.getElementById('account-error').textContent = text || ''
+}
+
+function renderAccount() {
+  const signedIn = !!(account && account.email)
+  document.getElementById('account-btn').textContent = signedIn ? account.email : 'Owner sign-in'
+  document.getElementById('account-out').hidden = signedIn
+  document.getElementById('account-in').hidden = !signedIn
+  if (signedIn) document.getElementById('account-who').textContent = `Signed in as ${account.email}`
+  renderControls()
+  if (share) renderAdmin()
+}
+
+function signedOut(note) {
+  account = null
+  saveJson('smilebox.account', undefined)
+  renderAccount()
+  if (note) accountError(note)
+}
+
+// Ask the server who this session is and which boxes it manages.
+async function refreshAccount() {
+  if (!account) return renderAccount()
+  let me
+  try {
+    me = await (await boxApi('/me', { key: '' })).json()
+  } catch (e) {
+    if (e.status === 401) signedOut('You were signed out. Sign in again to manage your boxes.')
+    return
+  }
+  account = { session: account.session, email: me.email, creator: me.creator }
+  saveJson('smilebox.account', account)
+  const list = document.getElementById('account-boxes')
+  list.textContent = ''
+  me.boxes.forEach(b => {
+    const li = document.createElement('li')
+    const label = document.createElement('span')
+    label.textContent = `${b.id === DEFAULT_BOX.id ? 'The shared Smilebox' : `Box made ${new Date(b.created * 1000).toLocaleDateString()}`} (${b.role === 'owner' ? 'owner' : 'co-manager'})`
+    const open = document.createElement('button')
+    open.type = 'button'
+    open.textContent = 'Open'
+    open.addEventListener('click', () => openManagedBox(b.id))
+    li.append(label, open)
+    list.append(li)
+  })
+  document.getElementById('account-boxes-empty').hidden = me.boxes.length > 0
+  renderAccount()
+}
+
+function openManagedBox(id) {
+  accountPanel.hidden = true
+  document.getElementById('smile-about').hidden = true
+  exitShared()
+  history.replaceState(null, '', `${location.pathname}?box=${id}`)
+  enterShared(id).catch(onShareError)
+  startCamera()
+}
+
+document.getElementById('account-btn').addEventListener('click', () => {
+  accountPanel.hidden = !accountPanel.hidden
+  accountError('')
+  if (!accountPanel.hidden) {
+    accountPanel.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    refreshAccount()
+  }
+})
+
+document.getElementById('google-btn').addEventListener('click', async e => {
+  const button = e.currentTarget
+  button.disabled = true
+  accountError('')
+  try {
+    const nonce = Array.from(crypto.getRandomValues(new Uint8Array(18)), b => b.toString(16).padStart(2, '0')).join('')
+    sessionStorage.setItem(NONCE_KEY, nonce)
+    const { url } = await (
+      await boxApi('/auth/google', {
+        method: 'POST',
+        key: '',
+        session: false,
+        body: JSON.stringify({ return_to: location.origin + location.pathname + location.search, nonce }),
+        headers: { 'Content-Type': 'application/json' },
+      })
+    ).json()
+    location.href = url
+  } catch (err) {
+    button.disabled = false
+    accountError(err.status === 429 ? 'Too many sign-ins from here. Wait a bit, then try again.' : "Google sign-in didn't start. Try again.")
+  }
+})
+
+let codeEmail = ''
+document.getElementById('code-form').addEventListener('submit', async e => {
+  e.preventDefault()
+  accountError('')
+  codeEmail = document.getElementById('code-email').value.trim()
+  try {
+    await boxApi('/auth/code', {
+      method: 'POST',
+      key: '',
+      session: false,
+      body: JSON.stringify({ email: codeEmail }),
+      headers: { 'Content-Type': 'application/json' },
+    })
+    document.getElementById('code-form').hidden = true
+    document.getElementById('code-verify-form').hidden = false
+    document.getElementById('code-input').focus()
+  } catch (err) {
+    accountError(err.message || "The code wasn't sent. Try again.")
+  }
+})
+
+document.getElementById('code-verify-form').addEventListener('submit', async e => {
+  e.preventDefault()
+  accountError('')
+  try {
+    const got = await (
+      await boxApi('/auth/code/verify', {
+        method: 'POST',
+        key: '',
+        session: false,
+        body: JSON.stringify({ email: codeEmail, code: document.getElementById('code-input').value.trim() }),
+        headers: { 'Content-Type': 'application/json' },
+      })
+    ).json()
+    account = { session: got.session, email: got.email, creator: got.creator }
+    saveJson('smilebox.account', account)
+    document.getElementById('code-input').value = ''
+    document.getElementById('code-form').hidden = false
+    document.getElementById('code-verify-form').hidden = true
+    await refreshAccount()
+    if (share) await refreshShared().catch(onShareError)
+  } catch (err) {
+    accountError(err.message || "That didn't sign you in. Try again.")
+  }
+})
+
+document.getElementById('code-back').addEventListener('click', () => {
+  document.getElementById('code-form').hidden = false
+  document.getElementById('code-verify-form').hidden = true
+})
+
+document.getElementById('signout-btn').addEventListener('click', async () => {
+  try {
+    await boxApi('/auth/session', { method: 'DELETE', key: '' })
+  } catch (e) {}
+  signedOut()
+  // A box opened only through the account closes with it.
+  if (share && !share.owner && !share.join) exitShared()
+  else if (share) refreshShared().catch(onShareError)
+})
+
+// Owners see who manages the box, add co-managers by email, and link a key-only box to their account.
+function renderManagers() {
+  const owner = share.role === 'owner'
+  document.getElementById('admin-people').hidden = !owner
+  if (!owner) return
+  const managers = share.managers || []
+  const list = document.getElementById('admin-managers')
+  list.textContent = ''
+  managers.forEach(m => {
+    const li = document.createElement('li')
+    const label = document.createElement('span')
+    label.textContent = `${m.email} (${m.role === 'owner' ? 'owner' : 'co-manager'})`
+    li.append(label)
+    if (!(account && m.email === account.email)) {
+      const x = document.createElement('button')
+      x.type = 'button'
+      x.textContent = 'Remove'
+      x.addEventListener('click', () => setManager(m.email, null))
+      li.append(x)
+    }
+    list.append(li)
+  })
+  const linked = account && account.email && managers.some(m => m.email === account.email)
+  const claim = document.getElementById('admin-claim')
+  claim.hidden = !(account && account.email && share.owner && !linked)
+  if (!claim.hidden) claim.textContent = `Link to my account (${account.email})`
+  document.getElementById('managers-note').textContent =
+    !account && share.owner
+      ? 'Sign in (top of the page) to manage this box from any phone without the owner link. Co-managers you add here sign in with their email or Google.'
+      : 'Signed-in co-managers can delete smiles, change the cap and make a new join link. Only owners can delete the box or change who manages it.'
+}
+
+async function setManager(email, role) {
+  document.getElementById('managers-error').textContent = ''
+  try {
+    const got = await (
+      await boxApi(`/boxes/${share.id}/managers`, {
+        method: 'PATCH',
+        body: JSON.stringify({ email, role }),
+        headers: { 'Content-Type': 'application/json' },
+      })
+    ).json()
+    share.managers = got.managers
+    renderManagers()
+    return true
+  } catch (e) {
+    document.getElementById('managers-error').textContent =
+      e.status === 400 || e.status === 409 ? e.message : "That didn't save. Try again."
+    return false
+  }
+}
+
+document.getElementById('managers-form').addEventListener('submit', async e => {
+  e.preventDefault()
+  const input = document.getElementById('managers-email')
+  if (await setManager(input.value.trim(), 'manager')) input.value = ''
+})
+
+document.getElementById('admin-claim').addEventListener('click', async () => {
+  if (await setManager(account.email, 'owner')) {
+    toast('This box is on your account now. Sign in on any phone to manage it.')
+    refreshAccount()
   }
 })
 
@@ -1944,6 +2349,16 @@ async function run() {
 // who already tapped Join on this device.
 startBox().then(async () => {
   renderControls()
+  renderAccount()
+  if (signInNote) {
+    accountPanel.hidden = false
+    accountError(signInNote)
+  }
+  if (account) {
+    const back = !account.email // just came back from Google: show what the account manages
+    await refreshAccount()
+    if (back && account) accountPanel.hidden = false
+  }
   if (linkedBox && linkKeys) {
     try {
       await adoptLinkKeys(linkedBox)
@@ -1952,6 +2367,17 @@ startBox().then(async () => {
     }
   }
   const entry = linkedBox && linkedBox !== 'missing' && boxKeys[linkedBox]
+  if (linkedBox === 'missing' && account && linkedId) {
+    // No key on this device, but a signed-in owner or co-manager may still open the box.
+    try {
+      const role = (await (await boxApi(`/boxes/${linkedId}/smiles`, { key: '' })).json()).role
+      if (role === 'owner' || role === 'manager') {
+        enterShared(linkedId).catch(onShareError)
+        startCamera()
+        return
+      }
+    } catch (e) {}
+  }
   if (linkedBox === 'missing') {
     history.replaceState(null, '', LOCAL_URL())
     setNote('This box link is missing its key. Ask whoever shared it for the whole link.')
