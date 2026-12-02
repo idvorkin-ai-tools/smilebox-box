@@ -3,11 +3,14 @@
 Layout on disk (the Modal Volume in production, a tmp dir in tests):
 
     <root>/boxes/<box_id>/meta.json     hashes of the two secrets, timestamps, settings, managers,
-                                        and per smile its country code (never an IP address)
+                                        and per smile its country code (never an IP address) and,
+                                        if taken signed in, its guest tag (an HMAC, never the email)
     <root>/boxes/<box_id>/<smile_id>.jpg
     <root>/auth/sessions.json           signed-in Smilebox sessions (hashes only) -> email
 
-Sign-in (owners and co-managers; guests never sign in) is relayed to Neon Auth by neon_auth.py.
+Sign-in is relayed to Neon Auth by neon_auth.py. Owners and co-managers sign in to manage boxes;
+anyone may sign in (it's optional, never needed to join) to find and remove their own smiles later.
+A smile taken while signed in carries a per-box HMAC of the account, never the email.
 
 The app assumes ONE process owns <root> (Modal runs it with max_containers=1),
 which is what makes the in-memory lock and rate limiter correct.
@@ -90,7 +93,8 @@ RATE_LIMITS = {
     "auth": (20, 3600),  # sign-in calls: each one costs a Neon round trip, a code costs an email
     "code_email": (3, 900),  # codes sent to one address, so the server can't be used to spam someone
     "code_all": (200, 3600),  # codes sent in all: +tags and Gmail dots make "one address" many
-    "me": (30, 60),  # /me reads every box's meta.json
+    "me": (30, 60),  # /me and /me/smiles read every box's meta.json
+    "mine": (300, 60),  # a signed-in guest's own smiles: thumbnails and removes
 }
 
 BOX_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16}$")
@@ -195,10 +199,13 @@ def create_app(
     public_url: str = API_URL,
     return_pages: frozenset[str] = frozenset({SITE_URL}),
     country_of: Callable[[str], str | None] | None = None,
+    guest_salt: str = "",
 ) -> FastAPI:
     # Boxes are made by a signed-in creator account (Igor) or, as break-glass, the creator secret.
     # No secret and no creator emails configured = nobody can.
     creator_hash = _hash(creator_secret) if creator_secret else ""
+    if guest_salt and len(guest_salt) < 32:
+        raise ValueError("SMILEBOX_GUEST_SALT must be at least 32 characters of randomness")
     creator_emails = frozenset(normal_email(e) for e in creator_emails)
     boxes_dir = Path(root) / "boxes"
     boxes_dir.mkdir(parents=True, exist_ok=True)
@@ -312,6 +319,12 @@ def create_app(
         if entry is None or entry["expires"] <= clock():
             return None
         return entry["email"]
+
+    def guest_tag(box_id: str, email: str) -> str:
+        """What a smile taken while signed in carries: HMAC-SHA256 of the box id and the account (its
+        verified email) under a server secret. Never the email, different in every box so tags can't
+        be matched across boxes, and useless without the secret. Never sent to anyone."""
+        return hmac.new(guest_salt.encode(), f"{box_id}\n{email}".encode(), hashlib.sha256).hexdigest()
 
     def is_creator(email: str | None) -> bool:
         return email is not None and email in creator_emails
@@ -490,6 +503,7 @@ def create_app(
 
     def store_smile(request: Request, box_id: str, jpeg: bytes) -> dict[str, Any]:
         code = country(request)
+        email = session_email(request)  # signed in: the smile goes in their "My smiles"
         with lock:
             # Check the key again (uncounted): the box may have been deleted, or the join link
             # replaced, while the image was decoding.
@@ -508,12 +522,16 @@ def create_app(
             # UNDO_WINDOW_SECONDS. Only its hash is stored, next to the smile; it opens nothing else.
             undo_token = secrets.token_urlsafe(24)
             (box_dir(box_id) / f"{smile_id}.undo").write_text(_hash(undo_token))
-            if code:
-                meta.setdefault("smiles", {})[smile_id] = {"country": code}
+            entry = {"country": code} if code else {}
+            if email and guest_salt:
+                entry["guest"] = guest_tag(box_id, email)
+            if entry:
+                meta.setdefault("smiles", {})[smile_id] = entry
             touch(box_id, meta, force=True)  # writes meta.json, with the smile's entry
             on_write()
         return {
             **smile_info(meta, smile_id),
+            "mine": "guest" in entry,  # in this account's "My smiles"
             "undo_token": undo_token,
             "undo_seconds": UNDO_SECONDS,
             "undo_window_seconds": UNDO_WINDOW_SECONDS,
@@ -654,7 +672,7 @@ def create_app(
             on_write()
         return {"managers": managers_list(meta)}
 
-    # ---- sign-in (owners and co-managers only; guests never sign in) ----
+    # ---- sign-in (optional for everyone; owners and co-managers use it to manage boxes) ----
 
     @app.post("/auth/code")
     async def auth_code(request: Request) -> dict[str, bool]:
@@ -792,6 +810,86 @@ def create_app(
         boxes.sort(key=lambda b: b["created"], reverse=True)
         return {"email": email, "creator": is_creator(email), "boxes": boxes}
 
+    # ---- a signed-in guest's own smiles, in any box, from any device ----
+    # These open no box: no key, no role. The only thing they check is that the smile's guest tag is
+    # this account's, and every failure (not yours, gone, bad id, expired box) is the same 404.
+
+    def need_guests() -> None:
+        if not guest_salt:
+            raise HTTPException(503, "My smiles isn't set up on this server")
+
+    def signed_in(request: Request) -> str:
+        email = session_email(request)
+        if email is None:
+            limit(request, "denied")
+            raise HTTPException(401, "not signed in")
+        return email
+
+    def own_smile(request: Request, box_id: str, smile_id: str) -> tuple[dict, Path]:
+        """(meta, image path) for a smile this session took; else 404. Call under the lock."""
+        email = signed_in(request)
+        meta = read_meta(box_id)  # checks the id's shape and the box's expiry
+        tag = meta.get("smiles", {}).get(smile_id, {}).get("guest") if meta and SMILE_ID_RE.match(smile_id) else None
+        path = box_dir(box_id) / f"{smile_id}.jpg"
+        if (
+            meta is None
+            or not isinstance(tag, str)
+            or not hmac.compare_digest(tag, guest_tag(box_id, email))
+            or not path.exists()
+        ):
+            limit(request, "denied")
+            raise HTTPException(404, "no such smile")
+        limit(request, "mine")
+        return meta, path
+
+    @app.get("/me/smiles")
+    def my_smiles(request: Request) -> dict[str, Any]:
+        """The smiles this account took while signed in, in every box, newest first."""
+        need_guests()
+        email = signed_in(request)
+        limit(request, "me")
+        found = []
+        now = clock()
+        # Lock-free like /me (meta.json is replaced atomically); expired boxes are left to the sweep.
+        # ponytail: reads every meta.json (at most MAX_BOXES); an index by tag if that gets slow.
+        for d in sorted(boxes_dir.iterdir()):
+            try:
+                meta = json.loads((d / "meta.json").read_text()) if BOX_ID_RE.match(d.name) else None
+            except (FileNotFoundError, NotADirectoryError, json.JSONDecodeError):
+                continue
+            if not meta or not meta.get("smiles"):
+                continue
+            expired = now - meta["last_activity"] > EXPIRE_SECONDS or now - meta["created"] > MAX_AGE_SECONDS
+            if expired and d.name not in permanent_boxes:
+                continue
+            tag = guest_tag(d.name, email)
+            for smile_id, entry in meta["smiles"].items():
+                if entry.get("guest") == tag and (d / f"{smile_id}.jpg").exists():
+                    found.append({"box": d.name, **smile_info(meta, smile_id)})
+        found.sort(key=lambda f: f["id"], reverse=True)
+        return {"smiles": found}
+
+    @app.get("/me/smiles/{box_id}/{smile_id}")
+    def my_smile_image(box_id: str, smile_id: str, request: Request) -> Response:
+        need_guests()
+        with lock:
+            _, path = own_smile(request, box_id, smile_id)
+            data = path.read_bytes()
+        return Response(
+            data, media_type="image/jpeg", headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+        )
+
+    @app.delete("/me/smiles/{box_id}/{smile_id}")
+    def remove_my_smile(box_id: str, smile_id: str, request: Request) -> dict[str, str]:
+        """Take back a smile this account took, any time, with no box key."""
+        need_guests()
+        with lock:
+            meta, _ = own_smile(request, box_id, smile_id)
+            remove_smile(box_id, meta, smile_id)
+            touch(box_id, meta, force=True)
+            on_write()
+        return {"deleted": smile_id}
+
     @app.delete("/auth/session")
     def sign_out(request: Request) -> dict[str, bool]:
         token = request.headers.get(SESSION_HEADER, "")
@@ -823,4 +921,5 @@ def app_from_env() -> FastAPI:
         sign_in=NeonAuth(NEON_AUTH_URL, origin=API_URL),
         creator_emails=creator_emails_from_env(),
         country_of=load_countries(),
+        guest_salt=os.environ.get("SMILEBOX_GUEST_SALT", ""),
     )

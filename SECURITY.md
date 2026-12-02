@@ -23,13 +23,16 @@ The bare site (https://idvorkin-ai-tools.github.io/smilebox-box/, no `?box=`) op
 | Join keys       | Anyone holding one sees every face in that box and can add photos to it (the shared Smilebox's join key is public on purpose) |
 | Owner keys      | Delete any smile or the whole box, change the cap, replace the join link                             |
 | Creator key     | Make new boxes, which is what stops strangers using this as free photo storage                       |
-| Smilebox sessions | A signed-in owner's or co-manager's session: whatever their account may do on the boxes it manages |
+| Smilebox sessions | A signed-in session: whatever its account may do on the boxes it manages, plus seeing and removing the smiles it took |
+| Guest tags      | On each smile taken signed in: HMAC-SHA256 of the box id and the account under `SMILEBOX_GUEST_SALT`. With the salt, the operator could tell whose smile it is |
+| Guest salt      | Modal Secret `smilebox-guest`. Lose it and every "My smiles" link is gone; leak it with the Volume and tags can be matched to emails |
 | Manager emails  | Who owns or co-manages a box (stored in that box's `meta.json`, shown only to its owners)           |
 
 ## Actors
 
 - **Igor**: holds the creator key and the owner keys of the boxes he makes; his account (the email in Modal Secret `smilebox-auth`) may make boxes.
 - **Co-managers**: people an owner added by email. They sign in with Google or an emailed code and help moderate.
+- **Signed-in guests**: anyone who chose to sign in (it is optional). They are members of the boxes whose join links they hold, exactly as before, and can also see and remove the smiles they took while signed in. Signing in gives no role on any box.
 - **Members**: people Igor shared a join link or QR with, and anyone who opens the bare site (the shared Smilebox). Trusted to see the box, not to moderate it.
 - **Someone who got a join link second-hand**: a forwarded link or a photographed QR. Indistinguishable from a member; the answer is the owner's "New join link".
 - **Strangers on the internet**: hold no key to any box except the shared Smilebox, whose join key is public (see above). For that box they are members.
@@ -48,6 +51,8 @@ The bare site (https://idvorkin-ai-tools.github.io/smilebox-box/, no `?box=`) op
 | delete the box          |      |          |                    | yes                        |                                |
 | add/remove co-managers and owners |  |      |                    | yes                        |                                |
 
+Any signed-in account, guest or not, can also list, see and remove **the smiles it took while signed in**, in any box, with no box key and no time limit (`/me/smiles`). Nothing else: no listing, no other smile, no settings.
+
 The creator key and the creator account do not open existing boxes; a box made by the creator account is owned by it. A request's role is the best of what its box key and its session open; wrong key, wrong account and too low a role all answer the same 403.
 
 ## How keys are made, stored and compared
@@ -63,9 +68,9 @@ The creator key and the creator account do not open existing boxes; a box made b
 - The IP-to-country database is DB-IP Country Lite ([db-ip.com](https://db-ip.com), CC BY 4.0, credited in the page footer), the December 2026 file (`vendor/dbip-country-lite-2026-12.mmdb.gz`, downloaded 2026-12-02). Its unpacked sha256 is pinned in `geo.py` (`83d74f5ddede7aa8a842e4025318f5428e06db969593a9210b92c80b17c09c1d`) and checked when the server starts; DB-IP's published SHA1 for that file, `4b021e5c70e810a04ef3eee0eafe85b4b232dd9c`, matched. A file that doesn't match turns flags off (`/health` answers `"geo": false`); uploads still work. It is read by `maxminddb` 3.3.0, pinned like the other server dependencies.
 - Usage counts: anonymous, cookieless usage counts via [Umami](https://umami.is) 3.5.0, self-hosted: the Umami server runs on Igor's own Modal account (`analytics/umami_modal.py`, `https://idvorkin--smilebox-umami.us-east.modal.run`) and keeps its data in Igor's Neon Postgres (database `umami`). No third-party analytics service is involved. It counts page views and four events: `join`, `smile`, `undo` and `box_created`, each tagged at most with the kind of box (`shared` or `private`). The on-device box (`?local=1`) sends no `smile` event, so "nothing uploaded" holds for its smiles; opening it still counts a page view of the bare path. No faces, keys or box ids are sent: the script drops the query string and fragment, and the page's `smileboxUmamiBeforeSend` hook rewrites every payload to the bare page path and the referring site's origin and drops any other event or property. It honours Do Not Track. Who sees what: the Modal container that receives `/api/send` sees each visitor's IP address and user agent, as any web host would; Umami uses the IP only in memory, to look up country/region/city and to hash an anonymous session id with a rotating salt, and does not store it. Neon stores the derived rows (path, referrer origin, browser, OS, device, screen size, language, coarse location, event names and box kinds). Only Igor can log in to the dashboard; the admin login lives outside the repo. The website ID in `index.html` is public by design, so anyone can post made-up counts; treat the numbers as indicative. Keep `UMAMI_SCRIPT` on the vendored copy: a script served by the Umami host is code this repo doesn't pin.
 
-## Sign-in (owners and co-managers)
+## Sign-in
 
-- **Guests never sign in.** Joining is still a link or QR code and nothing else.
+- **Optional for everyone, never needed to join.** Joining is still a link or QR code and nothing else. Guests may sign in to find and remove their smiles later; owners and co-managers sign in to manage boxes. The same session does both.
 - **No passwords.** Google, or a code emailed to the address. Email-and-password sign-up is off on the Neon branch (`neon neon-auth config email-password update --enabled false`), because with it anyone could register a co-manager's address unverified, and a password set before the real person verified could keep working afterwards.
 - **The page never talks to Neon.** Safari drops Neon's third-party session cookie, so `server.py` (via `neon_auth.py`) makes every Neon Auth call server-to-server from the API's own origin, which is the branch's only trusted domain (localhost is switched off too: `neon neon-auth domain allow-localhost disable`). Neon's cookies exist on the server only for one sign-in, and the server signs out of the Neon session as soon as it has the JWT.
 - **The JWT is checked before anything is trusted:** fetched from Neon's `get-session`, verified against the branch's JWKS (`<auth URL>/.well-known/jwks.json`, a fixed URL in `server.py`; keys refetched at most every 5 minutes for an unknown `kid`), `alg` EdDSA only, issuer and audience the auth URL's origin, `exp` checked, `emailVerified` must be `true`, `banned` must not be. The identity is the lowercased email.
@@ -76,6 +81,16 @@ The creator key and the creator account do not open existing boxes; a box made b
 - **`/me` can't stall boxes:** it reads box files without the server lock and has its own limit (30 a minute per IP).
 - **Co-managers** can delete smiles, change the cap and make a new join link; they can't delete the box, see the owner link, or change who manages it. Removing one ends their manager role on their next request, but **not a join link they hold**: a co-manager who made a new join link keeps it, and with it member access (see every smile, add one). After removing someone, also tap "New join link". At most 20 people manage one box.
 - **Old owner links keep working**, and the creator key stays as the break-glass way to make boxes.
+
+## My smiles (signed-in guests)
+
+- **What a smile carries.** A smile uploaded with a valid session gets a guest tag in the box's `meta.json`: `HMAC-SHA256(SMILEBOX_GUEST_SALT, box_id + "\n" + email)`, hex. Never the email, and different in every box, so tags can't be matched across boxes or to an account without the salt. The salt is a Modal Secret (`smilebox-guest`), not on the Volume, so a copy of the Volume alone can't tie smiles to the emails in `auth/sessions.json`. It must be at least 32 characters; with none set, nothing is tagged and `/me/smiles` answers 503.
+- **The account is its verified email**, as everywhere in Smilebox (Google and a code to the same address are one account). So legacy sessions work, and a smile follows the address, not a Neon user id.
+- **Nothing returns the tag.** Box listings, upload answers and `/me/smiles` carry only ids, times, countries and a `mine` flag on the uploader's own upload answer. Owners and co-managers can't see who took a smile.
+- **The routes:** `GET /me/smiles` (scans every box's `meta.json`, lock-free like `/me`, under the same 30-a-minute limit), `GET /me/smiles/{box}/{smile}` (the image; `no-store`, `nosniff`) and `DELETE /me/smiles/{box}/{smile}`. They need a session and nothing else, and check only the smile's tag (with `hmac.compare_digest`). Unknown box, expired box, bad id, someone else's smile and an untagged smile all answer the same 404 and count as denied requests; successes count against their own limit (300 a minute per IP).
+- **Guests get no box powers.** The session's role on a box still comes only from that box's `managers`; a guest session with no key gets 403 on every box route, the same as before. A co-manager who is a guest in another box has their manager role in the first and only their own smiles in the second; removed as co-manager, they can still take back the smiles they took.
+- **No time limit, and no box key.** That is the point: the hour-long undo token (signed-out guests, "Your smiles this visit") stays as it was. It also means **a new join link doesn't cut a guest off from their own smiles**: they can still see and remove the ones they took. They can't see anyone else's.
+- **Owners still win.** An owner or co-manager can delete a tagged smile like any other; deleting or expiring the box removes its smiles and tags.
 
 ## Country flags
 
@@ -106,7 +121,7 @@ The creator key and the creator account do not open existing boxes; a box made b
 
 ## What the operator can see
 
-Anyone with access to the Modal workspace can read the Volume, which means every smile in every box with its country code, and the emails of each box's owners and co-managers. They can also see request logs (method, path, status, timing), which contain box ids and smile ids but never keys or sessions. Modal itself, as the host, can see the same. Anyone with access to the Neon project sees the sign-in accounts (emails, names, Google profile pictures) and their sign-in history; the server relays each sign-in code, so it sees codes in transit.
+Anyone with access to the Modal workspace can read the Volume, which means every smile in every box with its country code and guest tag, the emails of each box's owners and co-managers, and the email of every signed-in session (guests included) in `auth/sessions.json`. They can also read the Modal Secrets, so with `SMILEBOX_GUEST_SALT` they could compute which signed-in account took a smile. They can also see request logs (method, path, status, timing), which contain box ids and smile ids but never keys or sessions. Modal itself, as the host, can see the same. Anyone with access to the Neon project sees the sign-in accounts (emails, names, Google profile pictures) and their sign-in history; the server relays each sign-in code, so it sees codes in transit.
 
 ## Security reviews
 
@@ -114,7 +129,9 @@ Anyone with access to the Modal workspace can read the Volume, which means every
 
 ## Known gaps
 
-- **Sign-in shares the origin's weakness.** A script on another idvorkin-ai-tools Pages site can read the stored Smilebox session just as it can read the box keys (see the next item).
+- **Sign-in shares the origin's weakness.** A script on another idvorkin-ai-tools Pages site can read the stored Smilebox session just as it can read the box keys (see the next item). For a guest that session sees and removes their own smiles.
+- **A device left signed in tags whoever uses it.** Smiles taken on a phone that is signed in go to that account's My smiles, whoever is smiling. A party kiosk signed in as the owner puts every guest's smile in the owner's list (harmless: the owner can delete them anyway); a guest who signs in on someone else's phone and walks off could later see and remove smiles taken there after them. The header shows the signed-in email and the "Added" line says "Also in My smiles", so it is visible; signing out ends it.
+- **My smiles hangs on one secret.** Lose or change `SMILEBOX_GUEST_SALT` and every tag is orphaned: the smiles stay in their boxes but no account can find them (owners can still delete them).
 - **Google's one-time verifier is in a URL.** Neon sends the browser to `/auth/google/callback?p=…&neon_auth_session_verifier=…`, so that query string reaches Modal's request logs. It is single use, expires in minutes and is useless without the challenge cookie the server holds, but it breaks the "nothing secret in URLs" rule.
 - **A Smilebox session isn't rechecked against Neon.** It lasts 30 days from sign-in; an account banned or deleted in Neon keeps its Smilebox session until it expires or signs out. The operator can end every session by deleting `auth/sessions.json` on the Volume (or one by deleting its line).
 - **Sign-in is per container.** Google sign-ins in flight live in memory; a restart or deploy mid-sign-in means "try again".

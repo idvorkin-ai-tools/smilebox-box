@@ -20,11 +20,11 @@ A smilebox shows the smiles inside it and captures new ones. A shared box puts t
 - An unknown box and a wrong key both answer `403`, so box ids can't be probed.
 - **Rotation**: `POST /boxes/{id}/join-key` replaces the join hash. Everyone holding the old link, including people who already joined, gets `403` on their next request; the page tells them to ask for a new link.
 
-## Signing in: owners and co-managers
+## Signing in: owners, co-managers and (optionally) guests
 
-Keys are still how guests get in: a join link, never an account. Owners and the people helping them can also sign in, so a box can be managed from any phone without passing an owner link around.
+Keys are still how guests get in: a join link, never an account. Owners and the people helping them can also sign in, so a box can be managed from any phone without passing an owner link around. Guests may sign in too, never needing to, to find and remove their own smiles later.
 
-- **Who signs in:** box owners and co-managers only. Two ways, both without a password: **Google**, or an **emailed code**. Password sign-up is switched off on the Neon branch, so nobody can pre-register someone else's address with a password that would outlive their later sign-in.
+- **Who signs in:** anyone who wants to; nobody has to. Two ways, both without a password: **Google**, or an **emailed code**. Password sign-up is switched off on the Neon branch, so nobody can pre-register someone else's address with a password that would outlive their later sign-in.
 - **Who is who:** an account is its verified email, lowercased. Google and a code to the same address are the same person to Smilebox.
 - **Roles on a box:** `member` (the join key), `manager` (a co-manager's account), `owner` (the owner key, or an owner's account). A request gets the best role among its key and its session.
 
@@ -37,6 +37,12 @@ Keys are still how guests get in: a join link, never an account. Owners and the 
 
 - **Making boxes:** a signed-in account listed in `SMILEBOX_CREATOR_EMAILS` (Modal Secret `smilebox-auth`; Igor's) makes boxes it owns by account. The creator key still works as the break-glass way. Either way the new box also gets an owner key, so the owner link keeps working.
 - **Old boxes:** whoever holds the owner key and is signed in taps "Link to my account" (a `PATCH /boxes/{id}/managers` with their own email as owner, authorised by the owner key).
+
+### My smiles: guests who sign in
+
+- A smile uploaded with a session carries a **guest tag** in the box's `meta.json`: `HMAC-SHA256(SMILEBOX_GUEST_SALT, box_id + "\n" + email)`. Not the email, and not the same in two boxes. The salt is a Modal Secret, so the Volume alone can't link a tag to the emails in `sessions.json`. The account is its email, as in the rest of sign-in, so Google and a code to one address find the same smiles.
+- `GET /me/smiles` scans every box's `meta.json` (like `/me`) for this account's tag in that box. `GET` and `DELETE /me/smiles/{box}/{smile}` check only that tag: no key, no role, no time limit. Anything that isn't yours is the same 404.
+- A guest session opens no box: roles still come only from `managers`. The page shows "My smiles" in the account panel, grouped by box, with a remove on each tile; the "Added" line after a capture says "Also in My smiles" when the upload was tagged. Signed out, a guest still has the hour-long "Your smiles this visit".
 
 ### Why the server relays to Neon Auth
 
@@ -57,7 +63,7 @@ One Modal Volume, `smilebox-data`:
 
 ```
 boxes/<box_id>/meta.json          {join_hash, owner_hash, created, last_activity, max_smiles, when_full, managers,
-                                   smiles: {smile_id: {country}}}   only smiles that have something to note
+                                   smiles: {smile_id: {country, guest}}}   only smiles that have something to note
 boxes/<box_id>/<smile_id>.jpg     smile_id = <13-digit ms timestamp>-<6 hex>, so names sort newest-last
 auth/sessions.json                {sha256(session): {email, created, expires}}
 ```
@@ -110,7 +116,7 @@ The counts live in memory and reset whenever the container restarts (it scales t
 - After a capture in a shared box the guest sees "Remove my smile" counting down from 10 (`undo_seconds`) and the line "Added. Others can see it." The upload returned a single-use undo token; the server accepts it with the box key for an hour (`undo_window_seconds`) plus 5 s grace, for that one smile. The page keeps the tokens in the tab's sessionStorage and lists the tab's smiles under "Your smiles this visit", each with "Remove", until they expire. Against a server that doesn't send `undo_window_seconds` the list stays hidden.
 - The first auto capture in a shared box on a device shows a notice on the capture side instead of the line: "Your smile was added to this Smilebox. Everyone with the box's link can see it.", with "Remove my smile (N)" and "Got it". Auto capture pauses from the capture until the notice goes ("Got it", the remove, or the 10 s running out), so a second smile can't go in unseen. `smilebox.autoNoticeSeen` in localStorage keeps it to once per device.
 - The owner sees "Manage this box": a grid of every smile with a delete ×, the count against the cap, the cap and when-full settings, "New join link", "Copy owner link" and "Delete this box", and "People who manage this box" (add a co-manager by email, remove one, "Link to my account"). A co-manager sees the same view without "Delete this box", the owner link or the people list.
-- "Owner sign-in" in the header opens Google or an emailed code; signed in, it lists the account's boxes ("Open" works with no key on the device). A device without the join link shows "Make a join link", which replaces any join link already shared, because the server keeps only its hash.
+- "Sign in" in the header (and an optional link on the about card) opens Google or an emailed code; signed in, it shows My smiles and the boxes the account manages ("Open" works with no key on the device). A device without the join link shows "Make a join link", which replaces any join link already shared, because the server keeps only its hash.
 - Without a box link the page opens **the shared Smilebox**: box `NtEquRJ9fJYt1MpW`, whose id and join key are in the `DEFAULT_BOX` block in `index.html`, public by design. A new visitor gets the same about card, worded for a public box ("shown to everyone who opens this site"). A device that holds the owner key for it goes straight to the owner view; the config never overwrites a stored owner key. An explicit `?box=` link always wins.
 - `?local=1` (the about card's "Use it on my own (nothing uploaded)", and where leaving a box lands) is the local-only Smilebox it always was: smiles in IndexedDB, nothing uploaded.
 - Rotating the shared Smilebox's join key ("New join link") means pasting the new key into `DEFAULT_BOX` and committing; see [SECURITY.md](../SECURITY.md).
