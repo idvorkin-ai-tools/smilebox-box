@@ -147,6 +147,26 @@ def test_unknown_kid_refetches_at_most_every_few_minutes(signer: Signer) -> None
     assert len(fetched) == 2
 
 
+def test_a_failed_jwks_fetch_backs_off_briefly(signer: Signer) -> None:
+    clock = [1000.0]
+    calls: list[int] = []
+
+    def fetch(url: str) -> dict:
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError("neon unreachable")
+        return {"keys": [signer.jwk()]}
+
+    v = JwtVerifier(BASE, fetch_jwks=fetch, clock=lambda: clock[0])
+    with pytest.raises(AuthError):  # an AuthError (a clean 400), not a 500
+        v.verify(signer.token())
+    with pytest.raises(AuthError):  # within the back-off: no refetch
+        v.verify(signer.token())
+    assert len(calls) == 1
+    clock[0] += 11  # seconds, not five minutes
+    assert v.verify(signer.token()).email == "owner@example.com"
+
+
 # ---- the Neon Auth relay ----
 
 

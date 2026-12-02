@@ -31,6 +31,7 @@ OTP_RE = re.compile(r"^[0-9]{4,10}$")
 VERIFIER_PARAM = "neon_auth_session_verifier"
 COOKIE_PREFIX = "__Secure-neon-auth."
 JWKS_REFRESH_SECONDS = 300  # an unknown kid refetches the key set at most this often
+JWKS_RETRY_SECONDS = 10  # after a failed fetch, wait this long before trying again
 HTTP_TIMEOUT = 15
 
 
@@ -122,11 +123,15 @@ class JwtVerifier:
     def _key(self, kid: str) -> jwt.PyJWK:
         with self.lock:
             if kid not in self.keys and self.clock() - self.fetched_at > JWKS_REFRESH_SECONDS:
+                try:
+                    keys: dict[str, jwt.PyJWK] = {}
+                    for k in self.fetch_jwks(self.jwks_url).get("keys", []):
+                        if k.get("kty") == "OKP" and k.get("crv") == "Ed25519" and k.get("kid"):
+                            keys[k["kid"]] = jwt.PyJWK(k, algorithm="EdDSA")
+                except Exception as e:  # network, JSON or key errors: a short back-off, not a 5-minute lockout
+                    self.fetched_at = self.clock() - JWKS_REFRESH_SECONDS + JWKS_RETRY_SECONDS
+                    raise AuthError("couldn't check the sign-in; try again") from e
                 self.fetched_at = self.clock()
-                keys: dict[str, jwt.PyJWK] = {}
-                for k in self.fetch_jwks(self.jwks_url).get("keys", []):
-                    if k.get("kty") == "OKP" and k.get("crv") == "Ed25519" and k.get("kid"):
-                        keys[k["kid"]] = jwt.PyJWK(k, algorithm="EdDSA")
                 self.keys = keys
             if kid not in self.keys:
                 raise AuthError("sign-in token signed by an unknown key")
