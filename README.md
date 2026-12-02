@@ -23,6 +23,7 @@ The page lives in the blog ([`_td/smilebox.md`](https://github.com/idvorkin/idvo
 | `server.py`            | The whole API: storage, auth, limits, CORS. No Modal import.                      |
 | `modal_app.py`         | Deploys `server.py` on one Modal container with a Volume, plus a daily expiry job |
 | `tests/test_server.py` | API tests against a FastAPI `TestClient` and a temp directory                     |
+| `tests/e2e_browser.cjs` | Two-phone browser test of the live server through the Smilebox page (Playwright, fake camera) |
 
 ## Run the tests
 

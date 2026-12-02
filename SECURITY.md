@@ -52,7 +52,7 @@ The creator key does not open existing boxes.
 - Per IP: 10 box creations an hour, 60 writes a minute, 600 reads a minute.
 - Expiry: a box and its smiles are deleted 30 days after its last activity.
 - CORS allows only idvork.in, localhost and Igor's tailnet preview host. That stops other websites from driving a visitor's browser; it does nothing against scripts, which is why every route needs a key.
-- Responses set `X-Content-Type-Options: nosniff`; images are served `Cache-Control: private`.
+- Image responses set `X-Content-Type-Options: nosniff` and `Cache-Control: private`; everything else is JSON.
 
 ## What the operator can see
 
@@ -63,7 +63,7 @@ Anyone with access to the Modal workspace can read the Volume, which means every
 - **Anyone with the join link is a member.** A forwarded link or a photo of the QR works for whoever has it. Mitigation: the owner's "New join link", and keeping boxes small and short-lived.
 - **Members can download smiles.** Nothing technical stops a member saving the photos they can see; deleting a smile removes it from the server, not from anyone's device.
 - **Owner key loss.** The owner key lives in the creating device's localStorage (and wherever the owner pasted the owner link). There is no recovery; an unmanaged box still expires after 30 idle days.
-- **Rate limits are in memory.** A restart resets them, and someone with many IPs can spread requests out.
-- **localStorage is readable by any script on idvork.in.** The blog loads third-party scripts (CDN libraries). A compromised CDN script on that origin could read stored keys.
+- **Rate limits are in memory, so they are weak.** The container scales to zero after 5 idle minutes and every restart or deploy resets the counts, so "10 creates an hour" is really "10 per container lifetime, at most an hour". Someone with many IPs can also spread requests out. Box creation is still gated by the creator key; the limits mainly slow down key guessing (hopeless anyway at 32 random bytes) and upload floods from a member.
+- **A crafted link can't overwrite stored keys,** since box ids are public: a link's keys for a box the device already knows are kept only if the server accepts them. But **localStorage is readable by any script on idvork.in.** The blog loads third-party scripts (CDN libraries). A compromised CDN script on that origin could read stored keys.
 - **No content moderation** beyond the owner's delete button.
 - **Expiry sweep vs a live container.** The daily sweep runs in its own container. The web container also refuses expired boxes on every request, so an expired box is never served, but its files can linger until the sweep's commit lands.

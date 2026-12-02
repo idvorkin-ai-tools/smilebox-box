@@ -54,7 +54,7 @@ Sliding window per client IP, per action:
 | writes (add, delete, settings) | 60 a minute     |
 | reads (list, image)            | 600 a minute    |
 
-The client IP is `request.client.host`. Modal's proxy strips any `X-Forwarded-For` the client sends and gives the app the real peer address (checked live on 2026-12-01), so the app ignores forwarding headers. Several phones on one wifi share an IP, which is why the read limit is generous.
+The counts live in memory and reset whenever the container restarts (it scales to zero after 5 idle minutes), so treat them as a speed bump, not a quota. The client IP is `request.client.host`. Modal's proxy strips any `X-Forwarded-For` the client sends and gives the app the real peer address (checked live on 2026-12-01), so the app ignores forwarding headers. Several phones on one wifi share an IP, which is why the read limit is generous.
 
 ## CORS
 

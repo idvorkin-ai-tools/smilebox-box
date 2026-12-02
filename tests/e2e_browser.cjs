@@ -1,0 +1,136 @@
+// End-to-end against the live server with two headless Chromium phones and a fake camera.
+// usage: PAGE=http://localhost:4000/smilebox CLIP=/path/face.y4m NODE_PATH=<dir with playwright>/node_modules node tests/e2e_browser.cjs
+// The creator secret is read from ~/.config/smilebox/creator-secret and never printed.
+const { chromium } = require('playwright')
+const fs = require('fs')
+const os = require('os')
+const PAGE = process.env.PAGE || 'http://localhost:4612/smilebox'
+const API = 'https://idvorkin--smilebox.us-east.modal.run'
+const CREATOR = fs.readFileSync(`${os.homedir()}/.config/smilebox/creator-secret`, 'utf8').trim()
+const DIR = process.env.OUT || require('os').tmpdir() // screenshots go here
+let failures = 0
+const check = (ok, msg) => { console.log((ok ? 'PASS ' : 'FAIL ') + msg); if (!ok) failures++ }
+const KNOWN = /bootstrap\.bundle|recent-posts container not found|TensorFlow Lite XNNPACK|Failed to load resource.*(403|409)/
+
+async function newUser(browser, name) {
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, permissions: ['camera'] })
+  const page = await ctx.newPage()
+  page.errors = []
+  page.on('console', m => { if (m.type() === 'error' && !KNOWN.test(m.text())) page.errors.push(`${name} console: ${m.text().slice(0, 160)}`) })
+  page.on('pageerror', e => /bootstrap\.bundle/.test(e.stack || '') || page.errors.push(`${name} pageerror: ${(e.stack || e.message).slice(0, 400)}`))
+  page.on('dialog', d => d.accept())
+  return page
+}
+const capture = async page => {
+  const before = await page.evaluate(() => share.smiles.length)
+  await page.locator('#capture-btn').waitFor({ state: 'visible', timeout: 60000 })
+  await page.locator('#capture-btn').click()
+  return before
+}
+const status = (page, path, opts) => page.evaluate(async ([url, opts]) => (await fetch(url, opts)).status, [API + path, opts || {}])
+
+;(async () => {
+  const browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream',
+    `--use-file-for-fake-video-capture=${require("path").resolve(process.env.CLIP)}`, '--ignore-gpu-blocklist', '--enable-unsafe-swiftshader'] })
+  const A = await newUser(browser, 'A')
+  const B = await newUser(browser, 'B')
+
+  // A: a creator link unlocks "Make a shared box", and the secret leaves the address bar.
+  await A.goto(PAGE)
+  check(await A.locator('#make-box-btn').isHidden(), 'no "Make a shared box" without the creator secret')
+  check(await status(A, '/boxes', { method: 'POST' }) === 403, 'create without the creator secret is 403')
+  await A.goto(`${PAGE}#creator=${CREATOR}`)
+  await A.locator('#make-box-btn').waitFor({ state: 'visible' })
+  check(!(await A.evaluate(() => location.href)).includes('#'), 'creator secret stripped from the URL')
+  await A.locator('#smilebox-app').evaluate(e => e.scrollIntoView())
+  await A.screenshot({ path: `${DIR}/s1_creator_local.png` })
+  await A.locator('#make-box-btn').click()
+  await A.waitForFunction(() => share && share.role === 'owner', null, { timeout: 20000 })
+  const boxId = await A.evaluate(() => share.id)
+  check(/^[\w-]{16}$/.test(boxId), 'A made a box and is its owner')
+  await A.waitForFunction(() => document.querySelector('#share-qr svg'), null, { timeout: 15000 })
+  check(true, 'QR code rendered')
+  await A.waitForFunction(() => debug.status === 'running', null, { timeout: 60000 }).catch(async e => { console.log('A debug:', await A.evaluate(() => JSON.stringify(debug)), A.errors); throw e })
+  await capture(A)
+  await A.waitForFunction(() => share.smiles.length === 1, null, { timeout: 20000 })
+  check(true, 'A captured a smile into the box')
+  await A.waitForTimeout(2500)
+  await A.locator('#smilebox-app').evaluate(e => e.scrollIntoView())
+  await A.screenshot({ path: `${DIR}/s2_owner_box.png` })
+  await A.locator('#smile-share').scrollIntoViewIfNeeded()
+  await A.screenshot({ path: `${DIR}/s3_share_card.png` })
+  const joinLink = await A.evaluate(() => joinLink())
+
+  // Box ids aren't secret: a link with junk keys must not overwrite the owner's working keys.
+  await A.goto(`${PAGE}?box=${boxId}#k=junk&owner=junk`)
+  await A.waitForFunction(() => share && share.role === 'owner', null, { timeout: 20000 })
+  check(await A.evaluate(() => /kept the key/.test(document.getElementById('smile-toast').textContent)), 'a junk-key link keeps the owner key (owner still manages the box)')
+  check(await A.evaluate(id => JSON.parse(localStorage.getItem('smilebox.boxes'))[id].owner !== 'junk', boxId), 'stored owner key not overwritten')
+
+  // B: the join link opens the about card first; the camera waits for "Join the box".
+  await B.goto(joinLink)
+  await B.locator('#smile-about').waitFor({ state: 'visible' })
+  check(!(await B.evaluate(() => location.href)).includes('#'), 'join key stripped from the URL')
+  check(await B.evaluate(() => !cameraStarted), 'camera not started before joining')
+  await B.waitForTimeout(800)
+  await B.screenshot({ path: `${DIR}/s4_about_card.png` })
+  await B.locator('#join-btn').click()
+  await B.waitForFunction(() => share && share.role === 'member' && share.smiles.length === 1, null, { timeout: 20000 })
+  await B.waitForFunction(() => (document.getElementById('smile-box').dataset.shown || '').startsWith('box-'), null, { timeout: 20000 })
+  check(true, "B joined and sees A's smile in the loop")
+  check(await B.locator('#smile-admin').isHidden(), 'B has no admin view')
+  await B.waitForFunction(() => debug.status === 'running', null, { timeout: 60000 })
+  await capture(B)
+  await B.waitForFunction(() => share.smiles.length === 2, null, { timeout: 20000 })
+  check(true, 'B captured a smile into the box')
+  await B.waitForTimeout(2000)
+  await B.screenshot({ path: `${DIR}/s5_member_box.png` })
+
+  // B can't delete or administer; a bad key is 403.
+  const [bKey, someId] = await B.evaluate(() => [share.key, share.smiles[0].id])
+  check(await status(B, `/boxes/${boxId}/smiles/${someId}`, { method: 'DELETE', headers: { 'X-Box-Key': bKey } }) === 403, 'B deleting a smile is 403')
+  check(await status(B, `/boxes/${boxId}`, { method: 'DELETE', headers: { 'X-Box-Key': bKey } }) === 403, 'B deleting the box is 403')
+  check(await status(B, `/boxes/${boxId}/smiles`, { headers: { 'X-Box-Key': 'not-the-key' } }) === 403, 'a bad key is 403')
+
+  // A sees B's smile, sets the cap to 2, and B's next capture is refused as full.
+  await A.waitForFunction(() => share.smiles.length === 2 && document.querySelectorAll('#admin-grid .sb-tile img[src^="blob:"]').length === 2, null, { timeout: 20000 })
+  check(true, "A sees B's smile in the admin grid")
+  check((await A.textContent('#admin-count')).trim() === '2 / 100', 'admin count reads 2 / 100')
+  await A.fill('#admin-max', '2')
+  await A.locator('#admin-max').dispatchEvent('change')
+  await A.waitForFunction(() => share.settings.max === 2, null, { timeout: 10000 })
+  await capture(B)
+  await B.waitForFunction(() => /full/.test(document.getElementById('smile-toast').textContent), null, { timeout: 15000 })
+  check(await B.evaluate(() => share.smiles.length) === 2, 'cap enforced: B is told the box is full')
+  await B.screenshot({ path: `${DIR}/s6_box_full.png` })
+
+  // A deletes one smile from the admin view; B sees it go on the next poll.
+  await A.locator('#smile-admin').scrollIntoViewIfNeeded()
+  await A.screenshot({ path: `${DIR}/s7_admin.png` })
+  await A.locator('#admin-grid .sb-tile .sb-x').first().click()
+  await A.waitForFunction(() => share.smiles.length === 1, null, { timeout: 15000 })
+  await B.waitForFunction(() => share.smiles.length === 1, null, { timeout: 20000 })
+  check(true, 'A deleted a smile and B saw it disappear')
+  await A.screenshot({ path: `${DIR}/s8_admin_after_delete.png` })
+
+  // A rotates the join link; B's old key stops working.
+  await A.locator('#admin-rotate').click()
+  await A.waitForFunction(old => share.join !== old, bKey, { timeout: 10000 })
+  check(await status(B, `/boxes/${boxId}/smiles`, { headers: { 'X-Box-Key': bKey } }) === 403, 'old join link is 403 after rotation')
+  await B.waitForFunction(() => share === null, null, { timeout: 20000 })
+  check(/link has changed/.test(await B.textContent('#smile-note')), 'B is told the link changed')
+  const newLink = await A.evaluate(() => joinLink())
+  check(newLink !== joinLink, 'A has a new join link')
+
+  // A deletes the box; its owner key then gets 403.
+  const ownerKey = await A.evaluate(() => share.owner)
+  await A.locator('#admin-delete-box').click()
+  await A.waitForFunction(() => share === null, null, { timeout: 10000 })
+  check(await status(A, `/boxes/${boxId}/smiles`, { headers: { 'X-Box-Key': ownerKey } }) === 403, 'deleted box is gone (403)')
+
+  const errors = [...A.errors, ...B.errors]
+  check(errors.length === 0, `no page errors${errors.length ? ': ' + errors.join(' | ') : ''}`)
+  await browser.close()
+  console.log(failures ? `${failures} FAILED` : 'ALL PASSED')
+  process.exit(failures ? 1 : 0)
+})().catch(e => { console.error('ERROR', e.message.split('\n')[0]); process.exit(2) })
