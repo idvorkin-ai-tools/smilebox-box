@@ -232,7 +232,7 @@ def test_sweep_deletes_expired_boxes(tmp_path, clock):
         ("https://evil.github.io", False),
         ("http://localhost:4000", True),
         ("http://localhost", True),
-        ("https://c-5004.squeaker-teeth.ts.net:8611", True),
+        ("https://c-5004.squeaker-teeth.ts.net:8611", False),
         ("https://evil.example", False),
         ("https://idvork.in.evil.example", False),
         ("http://127.0.0.1:4000", False),
@@ -257,7 +257,9 @@ def test_errors_still_carry_cors_headers(client):
 
 def test_rate_limit_per_ip(tmp_path):
     app = server.create_app(
-        tmp_path, creator_secret=CREATOR, rate_limits={"create": (2, 60), "write": (5, 60), "read": (5, 60)}
+        tmp_path,
+        creator_secret=CREATOR,
+        rate_limits={"create": (2, 60), "write": (5, 60), "read": (5, 60), "denied": (5, 60)},
     )
     h = {"X-Creator-Key": CREATOR}
     a = TestClient(app, client=("1.2.3.4", 1000))
@@ -266,3 +268,93 @@ def test_rate_limit_per_ip(tmp_path):
     assert a.post("/boxes", headers={**h, "X-Forwarded-For": "5.6.7.8"}).status_code == 429
     b = TestClient(app, client=("5.6.7.8", 1000))
     assert b.post("/boxes", headers=h).status_code == 201
+
+
+# ---- hardening from the 2026-12-01 security review ----
+
+
+def jpeg_bytes(**save_kwargs) -> bytes:
+    out = io.BytesIO()
+    Image.new("RGB", (64, 64), (10, 200, 30)).save(out, "JPEG", **save_kwargs)
+    return out.getvalue()
+
+
+def test_patch_checks_the_key_before_reading_the_body(client):
+    box = make_box(client)
+    url = f"/boxes/{box['box_id']}"
+    # No key: refused as 403 even though the body is far over the JSON cap, so it was never read.
+    assert client.patch(url, content=b"{" + b" " * 50_000 + b"}").status_code == 403
+    # The owner's oversized body is refused by size.
+    big = b'{"max_smiles": 5' + b" " * 2000 + b"}"
+    assert client.patch(url, content=big, headers=k(box["owner_key"])).status_code == 413
+
+
+def test_declared_oversized_bodies_are_refused_unread(client):
+    box = make_box(client)
+    for method, url in [("PATCH", f"/boxes/{box['box_id']}"), ("POST", f"/boxes/{box['box_id']}/smiles")]:
+        r = client.request(method, url, headers={**k(box["owner_key"]), "Content-Length": str(10**9)}, content=b"x")
+        assert r.status_code == 413
+
+
+def test_upload_without_a_key_is_403_before_the_body_counts(client):
+    box = make_box(client)
+    r = client.post(f"/boxes/{box['box_id']}/smiles", content=b"\xff\xd8\xff" + b"\0" * (server.MAX_BYTES + 10))
+    assert r.status_code == 403
+
+
+def test_full_box_refuses_before_decoding(client):
+    box = make_box(client)
+    client.patch(f"/boxes/{box['box_id']}", json={"max_smiles": 1}, headers=k(box["owner_key"]))
+    assert add(client, box, box["join_key"]).status_code == 201
+    # Not even a JPEG: a full box answers 409 without looking at it.
+    assert add(client, box, box["join_key"], b"not a jpeg").status_code == 409
+
+
+def test_many_scan_jpegs_are_refused_but_normal_progressive_is_fine(client):
+    box = make_box(client)
+    assert add(client, box, box["join_key"], jpeg_bytes(progressive=True)).status_code == 201
+    many_scans = jpeg_bytes().replace(b"\xff\xd9", b"\xff\xda" * 20 + b"\xff\xd9")
+    assert add(client, box, box["join_key"], many_scans).status_code == 415
+
+
+def test_large_images_are_refused(client):
+    box = make_box(client)
+    big = io.BytesIO()
+    Image.new("RGB", (server.MAX_SIDE + 1, 8)).save(big, "JPEG")
+    assert add(client, box, box["join_key"], big.getvalue()).status_code == 413
+
+
+def test_jpeg_comments_are_stripped(client):
+    box = make_box(client)
+    r = add(client, box, box["join_key"], jpeg_bytes(comment=b"Alice Smith 555-0100"))
+    img = client.get(f"/boxes/{box['box_id']}/smiles/{r.json()['id']}", headers=k(box["join_key"]))
+    assert b"Alice Smith" not in img.content and b"\xff\xfe" not in img.content
+    assert img.headers["cache-control"] == "no-store"
+
+
+def test_box_expires_90_days_after_creation_however_busy(client, clock):
+    box = make_box(client)
+    for _ in range(9):
+        clock.t += 10 * 86400
+        assert client.get(f"/boxes/{box['box_id']}/smiles", headers=k(box["join_key"])).status_code == 200
+    clock.t += 1 * 86400
+    assert client.get(f"/boxes/{box['box_id']}/smiles", headers=k(box["join_key"])).status_code == 403
+
+
+def test_strangers_cannot_use_up_guests_write_budget(tmp_path):
+    limits = {"create": (5, 60), "write": (3, 60), "read": (50, 60), "denied": (3, 60)}
+    app = server.create_app(tmp_path, creator_secret=CREATOR, rate_limits=limits)
+    c = TestClient(app, client=("10.0.0.1", 1000))  # everyone on one party Wi-Fi
+    box = c.post("/boxes", headers={"X-Creator-Key": CREATOR}).json()
+    junk = [c.delete(f"/boxes/{box['box_id']}", headers=k("junk")).status_code for _ in range(5)]
+    assert junk == [403, 403, 403, 429, 429]
+    assert add(c, box, box["join_key"]).status_code == 201
+
+
+def test_health_sweeps_expired_boxes(tmp_path, clock):
+    app = server.create_app(tmp_path, clock=clock, creator_secret=CREATOR)
+    c = TestClient(app)
+    box = make_box(c)
+    clock.t += 31 * 86400
+    assert c.get("/health").status_code == 200
+    assert not (tmp_path / "boxes" / box["box_id"]).exists()

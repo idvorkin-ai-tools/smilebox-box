@@ -26,30 +26,39 @@ from collections.abc import Callable
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from PIL import Image
 
 MAX_BYTES = 200 * 1024
+MAX_JSON_BYTES = 1024  # a settings change is a few dozen bytes
+MAX_REQUEST_BYTES = MAX_BYTES + 1024  # any declared Content-Length above this is refused unread
 DEFAULT_MAX_SMILES = 100
 HARD_MAX_SMILES = 500  # the owner picks a cap from 1 to this
 WHEN_FULL = ("reject", "drop_oldest")
 MAX_BOXES = 2000  # belt and braces: create already needs the creator secret
-MAX_SIDE = 2000  # pixels; captures from the page are 480
-EXPIRE_SECONDS = 30 * 24 * 3600
+MAX_SIDE = 1024  # pixels; captures from the page are 480
+# Decode time grows with the number of scans: a 200 KB file can hold ~14,000 and take seconds.
+# Baseline JPEGs have 1 to 3 and a normal progressive one about 10 (some phone browsers may
+# encode progressive), so allow 16.
+MAX_SCANS = 16
+EXPIRE_SECONDS = 30 * 24 * 3600  # idle
+MAX_AGE_SECONDS = 90 * 24 * 3600  # absolute, however busy the box is
+SWEEP_EVERY = 6 * 3600
 ACTIVITY_WRITE_EVERY = 3600  # bump last_activity on reads at most hourly, so reads rarely write
 
-# The Smilebox site (GitHub Pages), idvork.in, any localhost port, and Igor's tailnet preview host on any port.
-ALLOWED_ORIGINS = (
-    r"https://idvorkin-ai-tools\.github\.io|https://idvork\.in|http://localhost(:\d+)?"
-    r"|https://c-5004\.squeaker-teeth\.ts\.net(:\d+)?"
-)
+# The Smilebox site (GitHub Pages), idvork.in, and any localhost port for local previews.
+ALLOWED_ORIGINS = r"https://idvorkin-ai-tools\.github\.io|https://idvork\.in|http://localhost(:\d+)?"
 
-# (requests, window seconds) per client IP, per action.
+# (requests, window seconds) per client IP, per action. Writes and reads count only once the key
+# checks out; requests with a missing or wrong key count in "denied", so a stranger on the same
+# Wi-Fi can't use up the guests' write budget.
 RATE_LIMITS = {
     "create": (10, 3600),
     "write": (60, 60),
     "read": (600, 60),
+    "denied": (60, 60),
 }
 
 BOX_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16}$")
@@ -85,8 +94,9 @@ class RateLimiter:
             if len(q) >= limit:
                 return False
             q.append(now)
-            if len(self.hits) > 50_000:  # forget idle clients so memory stays bounded
-                for k in [k for k, v in self.hits.items() if not v]:
+            if len(self.hits) > 50_000:  # forget clients whose newest hit is outside its window
+                stale = [k for k, v in self.hits.items() if v[-1] <= now - self.limits[k[1]][1]]
+                for k in stale:
                     del self.hits[k]
             return True
 
@@ -98,9 +108,13 @@ def client_ip(request: Request) -> str:
 
 
 def clean_jpeg(data: bytes) -> bytes:
-    """Accept only a real JPEG, then re-encode it so EXIF/GPS and anything appended is dropped."""
+    """Accept only a small JPEG with few scans, then re-encode it so EXIF/GPS, comments and anything
+    appended are dropped. CPU-heavy: call it from a worker thread, never the event loop."""
     if not data.startswith(b"\xff\xd8\xff"):
         raise HTTPException(415, "JPEG only")
+    # Entropy-coded data stuffs every 0xFF as FF 00, so FF DA only ever appears as a start-of-scan marker.
+    if data.count(b"\xff\xda") > MAX_SCANS:
+        raise HTTPException(415, "too many JPEG scans")
     try:
         with Image.open(io.BytesIO(data)) as probe:
             if probe.format != "JPEG":
@@ -109,6 +123,7 @@ def clean_jpeg(data: bytes) -> bytes:
                 raise HTTPException(413, f"image larger than {MAX_SIDE}px")
         with Image.open(io.BytesIO(data)) as img:
             img = img.convert("RGB")
+            img.info.clear()  # convert() copies info, and the JPEG writer would carry comments over
             out = io.BytesIO()
             img.save(out, "JPEG", quality=88)
     except HTTPException:
@@ -142,8 +157,21 @@ def create_app(
     boxes_dir.mkdir(parents=True, exist_ok=True)
     lock = threading.RLock()
     limiter = RateLimiter(rate_limits or RATE_LIMITS)
+    last_sweep = [0.0]
 
     app = FastAPI(title="smilebox", docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.middleware("http")
+    async def refuse_big_bodies(request: Request, call_next):
+        # Refuse a declared oversized body before anything reads it. Handlers that read a body
+        # also cap the bytes actually received, which covers chunked uploads with no length.
+        try:
+            declared = int(request.headers.get("content-length", "0"))
+        except ValueError:
+            declared = MAX_REQUEST_BYTES + 1
+        if declared > MAX_REQUEST_BYTES:
+            return JSONResponse({"error": f"request bodies must be at most {MAX_BYTES // 1024} KB"}, status_code=413)
+        return await call_next(request)
 
     # Added last = outermost, so 403/413/429 responses still carry CORS headers.
     app.add_middleware(
@@ -168,7 +196,8 @@ def create_app(
             meta = json.loads((box_dir(box_id) / "meta.json").read_text())
         except (FileNotFoundError, json.JSONDecodeError):
             return None
-        if clock() - meta["last_activity"] > EXPIRE_SECONDS:
+        now = clock()
+        if now - meta["last_activity"] > EXPIRE_SECONDS or now - meta["created"] > MAX_AGE_SECONDS:
             delete_box_files(box_id)
             return None
         return meta
@@ -181,18 +210,26 @@ def create_app(
     def delete_box_files(box_id: str) -> None:
         shutil.rmtree(box_dir(box_id), ignore_errors=True)
         on_write()
+        if box_dir(box_id).exists():  # don't report a delete that didn't happen
+            raise HTTPException(500, "the box could not be fully deleted; try again")
 
-    def authorize(request: Request, box_id: str, need_owner: bool) -> tuple[dict, str]:
-        """Return (meta, role). Unknown box and wrong key both answer 403, so ids can't be probed."""
+    def authorize(request: Request, box_id: str, need_owner: bool, action: str | None) -> tuple[dict, str]:
+        """Return (meta, role), then count the request against `action`. Unknown box and wrong key
+        both answer 403, so ids can't be probed; those count against "denied" instead."""
         key = request.headers.get(KEY_HEADER, "")
         meta = read_meta(box_id)
-        if meta is None or not key:
+        role = None
+        if meta is not None and key:
+            if _matches(key, meta["owner_hash"]):
+                role = "owner"
+            elif not need_owner and _matches(key, meta["join_hash"]):
+                role = "member"
+        if role is None:
+            limit(request, "denied")
             raise HTTPException(403, "no such box, or wrong key")
-        if _matches(key, meta["owner_hash"]):
-            return meta, "owner"
-        if not need_owner and _matches(key, meta["join_hash"]):
-            return meta, "member"
-        raise HTTPException(403, "no such box, or wrong key")
+        if action:
+            limit(request, action)
+        return meta, role
 
     def touch(box_id: str, meta: dict, force: bool = False) -> None:
         now = clock()
@@ -202,12 +239,39 @@ def create_app(
             if not force:
                 on_write()
 
+    async def read_capped(request: Request, cap: int) -> bytes:
+        """The body, refusing it as soon as more than `cap` bytes have arrived."""
+        data = bytearray()
+        async for chunk in request.stream():
+            data.extend(chunk)
+            if len(data) > cap:
+                raise HTTPException(413, f"request bodies here must be at most {cap // 1024 or 1} KB")
+        return bytes(data)
+
     def smile_ids(box_id: str) -> list[str]:
         ids = [p.stem for p in box_dir(box_id).glob("*.jpg")]
         return sorted(ids, reverse=True)  # ids start with a ms timestamp: newest first
 
+    def sweep() -> int:
+        """Delete expired boxes. Returns how many went. Runs in this process only, so the web
+        container stays the Volume's single writer (the daily cron just calls /health)."""
+        gone = 0
+        with lock:
+            last_sweep[0] = clock()
+            for d in list(boxes_dir.iterdir()):
+                if d.is_dir() and read_meta(d.name) is None:
+                    shutil.rmtree(d, ignore_errors=True)
+                    gone += 1
+            if gone:
+                on_write()
+        return gone
+
+    app.state.sweep = sweep
+
     @app.get("/health")
     def health():
+        if clock() - last_sweep[0] > SWEEP_EVERY:
+            sweep()
         return {"ok": True}
 
     @app.post("/boxes", status_code=201)
@@ -245,33 +309,38 @@ def create_app(
 
     @app.get("/boxes/{box_id}/smiles")
     def list_smiles(box_id: str, request: Request):
-        limit(request, "read")
         with lock:
-            meta, role = authorize(request, box_id, need_owner=False)
+            meta, role = authorize(request, box_id, need_owner=False, action="read")
             touch(box_id, meta)
             ids = smile_ids(box_id)
         return {
             "role": role,
             "smiles": [{"id": i, "created": int(i[:13]) / 1000} for i in ids],
             **settings(meta),
-            "expires": meta["last_activity"] + EXPIRE_SECONDS,
+            "expires": min(meta["last_activity"] + EXPIRE_SECONDS, meta["created"] + MAX_AGE_SECONDS),
         }
 
     @app.post("/boxes/{box_id}/smiles", status_code=201)
     async def add_smile(box_id: str, request: Request):
-        limit(request, "write")
-        # Read at most MAX_BYTES + 1 from the stream: the cap is on bytes received, not on a header.
-        data = bytearray()
-        async for chunk in request.stream():
-            data.extend(chunk)
-            if len(data) > MAX_BYTES:
-                raise HTTPException(413, f"smiles must be at most {MAX_BYTES // 1024} KB")
-        # Auth before decoding, so strangers can't make us run Pillow.
+        # Order: key, then room in the box, then read the body (capped), then decode in a worker
+        # thread. Strangers never get a body read, and a full box never gets a decode.
+        def check() -> None:
+            with lock:
+                meta, _ = authorize(request, box_id, need_owner=False, action="write")
+                cap = settings(meta)["max_smiles"]
+                if settings(meta)["when_full"] != "drop_oldest" and len(smile_ids(box_id)) >= cap:
+                    raise HTTPException(409, f"This box is full ({cap} smiles).")
+
+        await run_in_threadpool(check)
+        data = await read_capped(request, MAX_BYTES)
+        jpeg = await run_in_threadpool(clean_jpeg, data)
+        return await run_in_threadpool(store_smile, request, box_id, jpeg)
+
+    def store_smile(request: Request, box_id: str, jpeg: bytes) -> dict:
         with lock:
-            authorize(request, box_id, need_owner=False)
-        jpeg = clean_jpeg(bytes(data))
-        with lock:
-            meta, _ = authorize(request, box_id, need_owner=False)
+            # Check the key again (uncounted): the box may have been deleted, or the join link
+            # replaced, while the image was decoding.
+            meta, _ = authorize(request, box_id, need_owner=False, action=None)
             ids = smile_ids(box_id)
             cap = settings(meta)["max_smiles"]
             if len(ids) >= cap:
@@ -288,9 +357,8 @@ def create_app(
 
     @app.get("/boxes/{box_id}/smiles/{smile_id}")
     def get_smile(box_id: str, smile_id: str, request: Request):
-        limit(request, "read")
         with lock:
-            authorize(request, box_id, need_owner=False)
+            authorize(request, box_id, need_owner=False, action="read")
             path = box_dir(box_id) / f"{smile_id}.jpg"
             if not SMILE_ID_RE.match(smile_id) or not path.exists():
                 raise HTTPException(404, "no such smile")
@@ -298,14 +366,14 @@ def create_app(
         return Response(
             data,
             media_type="image/jpeg",
-            headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"},
+            # no-store: a deleted smile shouldn't live on in browser caches (the page keeps blob URLs anyway).
+            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
         )
 
     @app.delete("/boxes/{box_id}/smiles/{smile_id}")
     def delete_smile(box_id: str, smile_id: str, request: Request):
-        limit(request, "write")
         with lock:
-            meta, _ = authorize(request, box_id, need_owner=True)
+            meta, _ = authorize(request, box_id, need_owner=True, action="write")
             path = box_dir(box_id) / f"{smile_id}.jpg"
             if not SMILE_ID_RE.match(smile_id) or not path.exists():
                 raise HTTPException(404, "no such smile")
@@ -316,15 +384,23 @@ def create_app(
 
     @app.patch("/boxes/{box_id}")
     async def update_box(box_id: str, request: Request):
-        limit(request, "write")
+        def check() -> None:
+            with lock:
+                authorize(request, box_id, need_owner=True, action="write")
+
+        await run_in_threadpool(check)  # key first: strangers never get their body read
+        raw = await read_capped(request, MAX_JSON_BYTES)
         try:
-            body = await request.json()
-        except Exception as e:
+            body = json.loads(raw)
+        except ValueError as e:
             raise HTTPException(400, "send JSON") from e
         if not isinstance(body, dict):
             raise HTTPException(400, "send a JSON object")
+        return await run_in_threadpool(apply_settings, request, box_id, body)
+
+    def apply_settings(request: Request, box_id: str, body: dict) -> dict:
         with lock:
-            meta, _ = authorize(request, box_id, need_owner=True)
+            meta, _ = authorize(request, box_id, need_owner=True, action=None)
             if "max_smiles" in body:
                 cap = body["max_smiles"]
                 if not isinstance(cap, int) or isinstance(cap, bool) or not 1 <= cap <= HARD_MAX_SMILES:
@@ -341,9 +417,8 @@ def create_app(
     @app.post("/boxes/{box_id}/join-key")
     def rotate_join_key(box_id: str, request: Request):
         """New join link; the old one stops working at once."""
-        limit(request, "write")
         with lock:
-            meta, _ = authorize(request, box_id, need_owner=True)
+            meta, _ = authorize(request, box_id, need_owner=True, action="write")
             join_key = secrets.token_urlsafe(24)
             meta["join_hash"] = _hash(join_key)
             touch(box_id, meta, force=True)
@@ -352,25 +427,10 @@ def create_app(
 
     @app.delete("/boxes/{box_id}")
     def delete_box(box_id: str, request: Request):
-        limit(request, "write")
         with lock:
-            authorize(request, box_id, need_owner=True)
+            authorize(request, box_id, need_owner=True, action="write")
             delete_box_files(box_id)
         return {"deleted": box_id}
-
-    def sweep() -> int:
-        """Delete expired boxes. Returns how many went."""
-        gone = 0
-        with lock:
-            for d in list(boxes_dir.iterdir()):
-                if d.is_dir() and read_meta(d.name) is None:
-                    shutil.rmtree(d, ignore_errors=True)
-                    gone += 1
-            if gone:
-                on_write()
-        return gone
-
-    app.state.sweep = sweep
 
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, exc: HTTPException):

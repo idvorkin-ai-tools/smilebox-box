@@ -1,7 +1,9 @@
 """Deploys server.py on Modal. Run: uvx modal deploy modal_app.py
 
 One container (max_containers=1) owns the Volume, so the in-memory lock and
-rate limiter in server.py are correct. Each write commits the Volume.
+rate limiter in server.py are correct. Each write commits the Volume. The daily
+cron only calls /health, which sweeps expired boxes inside that same container,
+so the web container stays the Volume's only writer.
 """
 
 from pathlib import Path
@@ -12,7 +14,12 @@ app = modal.App("smilebox")
 volume = modal.Volume.from_name("smilebox-data", create_if_missing=True)
 image = (
     modal.Image.debian_slim(python_version="3.12")
-    .pip_install("fastapi>=0.115", "pillow>=11")
+    .pip_install(
+        # Pinned to uv.lock. Pillow parses untrusted bytes: bump it deliberately on advisories.
+        "fastapi==0.165.0",
+        "starlette==1.10.0",
+        "pillow==13.0.0",
+    )
     .add_local_python_source("server")
 )
 DATA = "/data"
@@ -33,6 +40,7 @@ def web():
 
     from server import create_app
 
+    volume.reload()  # start from the committed state, not whatever a previous container left
     return create_app(
         Path(DATA),
         on_write=volume.commit,
@@ -40,11 +48,11 @@ def web():
     )
 
 
-@app.function(image=image, volumes={DATA: volume}, schedule=modal.Cron("17 10 * * *"), timeout=300)
+@app.function(image=image, schedule=modal.Cron("17 10 * * *"), timeout=120)
 def sweep_expired():
-    """Daily: delete boxes idle for 30 days. The server also refuses expired boxes on every request."""
-    from server import create_app
+    """Daily: wake the web container, whose /health deletes boxes past their expiry.
+    The server also refuses expired boxes on every request."""
+    import urllib.request
 
-    volume.reload()
-    gone = create_app(Path(DATA), on_write=volume.commit).state.sweep()
-    print(f"swept {gone} expired boxes")
+    with urllib.request.urlopen(web.get_web_url() + "/health", timeout=60) as r:
+        print("health", r.status)

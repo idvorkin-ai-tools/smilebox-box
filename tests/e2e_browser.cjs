@@ -29,6 +29,8 @@ const capture = async page => {
 }
 const status = (page, path, opts) => page.evaluate(async ([url, opts]) => (await fetch(url, opts)).status, [API + path, opts || {}])
 
+let cleanup = null // the box this run made; deleted below if the run dies before its own delete step
+
 ;(async () => {
   const browser = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream',
     `--use-file-for-fake-video-capture=${require("path").resolve(process.env.CLIP)}`, '--ignore-gpu-blocklist', '--enable-unsafe-swiftshader'] })
@@ -47,6 +49,7 @@ const status = (page, path, opts) => page.evaluate(async ([url, opts]) => (await
   await A.locator('#make-box-btn').click()
   await A.waitForFunction(() => share && share.role === 'owner', null, { timeout: 20000 })
   const boxId = await A.evaluate(() => share.id)
+  cleanup = { boxId, ownerKey: await A.evaluate(() => share.owner) }
   check(/^[\w-]{16}$/.test(boxId), 'A made a box and is its owner')
   await A.waitForFunction(() => document.querySelector('#share-qr svg'), null, { timeout: 15000 })
   check(true, 'QR code rendered')
@@ -85,6 +88,26 @@ const status = (page, path, opts) => page.evaluate(async ([url, opts]) => (await
   check(true, 'B captured a smile into the box')
   await B.waitForTimeout(2000)
   await B.screenshot({ path: `${DIR}/s5_member_box.png` })
+
+  // A join key dressed up as an owner key (#owner=<join key>) must still show the about card,
+  // and must not be stored as an owner key.
+  const C = await newUser(browser, 'C')
+  const joinKey = await A.evaluate(() => share.join)
+  await C.goto(`${PAGE}?box=${boxId}#owner=${joinKey}`)
+  await C.locator('#smile-about').waitFor({ state: 'visible', timeout: 20000 })
+  check(await C.evaluate(() => !cameraStarted), 'a fake owner link still shows the about card, camera off')
+  check(await C.evaluate(id => !JSON.parse(localStorage.getItem('smilebox.boxes'))[id].owner, boxId), 'a fake owner key is stored as a join key')
+  await C.context().close()
+
+  // A returning member with auto capture left on: no auto upload until a tap on this visit.
+  await B.evaluate(() => localStorage.setItem('smilebox.autoCapture', 'on'))
+  await B.goto(`${PAGE}?box=${boxId}`)
+  await B.waitForFunction(() => share && share.role === 'member' && debug.status === 'running', null, { timeout: 60000 })
+  const beforeAuto = await B.evaluate(() => share.smiles.length)
+  await B.waitForTimeout(6000) // the fake camera smiles the whole time
+  check(await B.evaluate(n => share.smiles.length === n && document.getElementById('auto-btn').getAttribute('aria-checked') === 'false', beforeAuto),
+    'auto capture stays off in a shared box until tapped on this visit')
+  await B.evaluate(() => localStorage.setItem('smilebox.autoCapture', 'off'))
 
   // B can't delete or administer; a bad key is 403.
   const [bKey, someId] = await B.evaluate(() => [share.key, share.smiles[0].id])
@@ -133,4 +156,12 @@ const status = (page, path, opts) => page.evaluate(async ([url, opts]) => (await
   await browser.close()
   console.log(failures ? `${failures} FAILED` : 'ALL PASSED')
   process.exit(failures ? 1 : 0)
-})().catch(e => { console.error('ERROR', e.message.split('\n')[0]); process.exit(2) })
+})().catch(async e => {
+  console.error('ERROR', e.message.split('\n')[0])
+  if (cleanup) {
+    // Don't leave a test box (and a test face) on the live server for 30 days.
+    const r = await fetch(`${API}/boxes/${cleanup.boxId}`, { method: 'DELETE', headers: { 'X-Box-Key': cleanup.ownerKey } }).catch(() => null)
+    console.error('cleanup: deleted the test box:', r ? r.status : 'request failed')
+  }
+  process.exit(2)
+})

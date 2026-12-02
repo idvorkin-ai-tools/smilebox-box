@@ -827,7 +827,8 @@ main {
 </details>
 
 <script>
-const VISION_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3'
+// Vendored from the npm tarball (integrity-checked), so every script on this page is served from this repo.
+const VISION_URL = new URL('vendor/tasks-vision-1.2.3', document.baseURI).href
 const MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task'
 
 // Generated faces (not real people) so a first visit sees a box with smiles in it.
@@ -841,7 +842,7 @@ const LOOP_MS = 2000
 // #creator=<key> unlocks "Make a shared box" on this device. Keys ride in the fragment so
 // they never reach a server log or a referrer, and they move to localStorage right away.
 const SMILEBOX_API = 'https://idvorkin--smilebox.us-east.modal.run'
-const QR_LIB = 'https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js'
+const QR_LIB = 'vendor/qrcode-generator-1.4.4/qrcode.min.js' // vendored; matches cdnjs's SRI hash
 const POLL_MS = 8000
 const BOX_ID_RE = /^[A-Za-z0-9_-]{16}$/
 
@@ -862,33 +863,40 @@ function saveJson(key, value) {
 
 const boxKeys = loadJson('smilebox.boxes', {}) // { [boxId]: { join, owner, joined } }
 let creatorKey = loadJson('smilebox.creator', '')
-// Keys a link brought for a box this device already holds keys for. Box ids aren't secret, so a
-// link must not overwrite a working key: these replace the stored ones only once the server takes them.
+// Keys a link brought that the server hasn't vouched for yet. Box ids aren't secret, so a link
+// must not overwrite a working key, and a key claiming to be the owner's must not skip the about
+// card: these are kept only once the server says what role they open (adoptLinkKeys).
 let linkKeys = null
+// Auto capture in someone else's box waits for a tap on this visit (Join, or the switch).
+let sharedAutoOk = false
 
 // Returns the box id this link opens, 'missing' for a box link without a usable key, or null.
 function readBoxLink() {
   const params = new URLSearchParams(location.search)
   const hash = new URLSearchParams(location.hash.slice(1))
-  if (hash.get('creator')) {
-    creatorKey = hash.get('creator')
-    saveJson('smilebox.creator', creatorKey)
+  const offeredCreator = hash.get('creator')
+  if (offeredCreator && offeredCreator !== creatorKey) {
+    // Any link can carry this, so don't let one silently replace a working creator key.
+    if (!creatorKey || confirm("This link sets the key that lets this device make shared boxes. Replace this device's key?")) {
+      creatorKey = offeredCreator
+      saveJson('smilebox.creator', creatorKey)
+    }
   }
   const id = params.get('box')
   const offered = { join: hash.get('k') || '', owner: hash.get('owner') || '' }
   if (id && BOX_ID_RE.test(id) && (offered.join || offered.owner)) {
     const entry = boxKeys[id]
-    if (!entry) {
-      boxKeys[id] = offered
+    if (!entry && !offered.owner) {
+      boxKeys[id] = { join: offered.join } // a plain join link on a new device: the about card still comes first
       saveJson('smilebox.boxes', boxKeys)
-    } else if ((offered.join && offered.join !== entry.join) || (offered.owner && offered.owner !== entry.owner)) {
+    } else if (!entry || (offered.join && offered.join !== entry.join) || (offered.owner && offered.owner !== entry.owner)) {
       linkKeys = { id, ...offered }
     }
   }
   if (location.hash) history.replaceState(null, '', location.pathname + location.search)
   if (!id) return null
   const entry = BOX_ID_RE.test(id) && boxKeys[id]
-  return entry && (entry.join || entry.owner) ? id : 'missing'
+  return (entry && (entry.join || entry.owner)) || (linkKeys && linkKeys.id === id) ? id : 'missing'
 }
 const linkedBox = readBoxLink()
 // Pasting a box or creator link into a tab already on this page changes only the fragment: start over.
@@ -1180,7 +1188,8 @@ function setCountdown(text) {
 
 function updateAutoCapture(smiling, now) {
   if (now < capturedUntil) return // still showing "Captured!"
-  if (!autoCapture || !smiling || now < cooldownUntil) {
+  const autoOn = autoCapture && (!share || share.role === 'owner' || sharedAutoOk)
+  if (!autoOn || !smiling || now < cooldownUntil) {
     countdownStart = null // the smile dropped: reset quietly
     setCountdown('')
     return
@@ -1200,11 +1209,18 @@ function updateAutoCapture(smiling, now) {
 }
 
 function renderAutoSwitch() {
-  document.getElementById('auto-btn').setAttribute('aria-checked', String(autoCapture))
+  const on = autoCapture && (!share || share.role === 'owner' || sharedAutoOk)
+  document.getElementById('auto-btn').setAttribute('aria-checked', String(on))
 }
 
 document.getElementById('auto-btn').addEventListener('click', () => {
-  autoCapture = !autoCapture
+  if (share && share.role !== 'owner' && !sharedAutoOk) {
+    // In someone else's box auto capture is off until a tap on this visit; this is that tap.
+    sharedAutoOk = true
+    autoCapture = true
+  } else {
+    autoCapture = !autoCapture
+  }
   try {
     localStorage.setItem('smilebox.autoCapture', autoCapture ? 'on' : 'off')
   } catch (e) {}
@@ -1300,6 +1316,7 @@ async function refreshShared() {
   const data = await (await boxApi(`/boxes/${current.id}/smiles`)).json()
   if (share !== current) return // left or deleted the box while this was in flight
   share.role = data.role
+  renderAutoSwitch()
   share.settings = { max: data.max_smiles, hardMax: data.hard_max_smiles, whenFull: data.when_full }
   const old = new Map(share.smiles.map(s => [s.id, s]))
   share.smiles = data.smiles.map(s => old.get(s.id) || { key: `box-${s.id}`, id: s.id, url: null, sample: false })
@@ -1334,25 +1351,37 @@ function boxGone() {
   )
 }
 
-// Try a link's new keys; keep them if the server accepts them, else keep what this device had.
+// What does the server say this key opens? 'owner', 'member', or null for nothing.
+async function keyRole(id, key) {
+  try {
+    return (await (await boxApi(`/boxes/${id}/smiles`, { key })).json()).role
+  } catch (e) {
+    if (e.status === 403) return null
+    throw e
+  }
+}
+
+// Keep a link's keys by the role the server gives them, not by the name the link gave them:
+// an "owner" key that only opens the box as a member is stored as a join key.
 async function adoptLinkKeys(id) {
   const offered = linkKeys
   linkKeys = null
-  try {
-    await boxApi(`/boxes/${id}/smiles`, { key: offered.owner || offered.join })
-  } catch (e) {
-    if (e.status !== 403) throw e
-    toast("That link's key didn't open this box, so this device kept the key it already had.")
-    return
+  const entry = boxKeys[id] || {}
+  let refused = false
+  for (const key of [offered.owner, offered.join]) {
+    if (!key || key === entry.owner || key === entry.join) continue
+    const role = await keyRole(id, key)
+    if (role === 'owner') entry.owner = key
+    else if (role === 'member') entry.join = key
+    else refused = true
   }
-  const entry = boxKeys[id]
-  if (offered.join) entry.join = offered.join
-  if (offered.owner) entry.owner = offered.owner
+  if (entry.owner || entry.join) boxKeys[id] = entry
+  else delete boxKeys[id]
   saveJson('smilebox.boxes', boxKeys)
+  if (refused && boxKeys[id]) toast("That link's key didn't open this box, so this device kept the key it already had.")
 }
 
 async function enterShared(id) {
-  if (linkKeys && linkKeys.id === id) await adoptLinkKeys(id)
   const entry = boxKeys[id]
   share = { id, key: entry.owner || entry.join, owner: entry.owner || '', join: entry.join || '', role: null, settings: null, smiles: [] }
   app.dataset.mode = 'shared'
@@ -1379,6 +1408,7 @@ function exitShared() {
   document.getElementById('smile-admin').hidden = true
   loopPos = 0
   renderControls()
+  renderAutoSwitch()
   renderBox()
 }
 
@@ -1637,6 +1667,7 @@ function showAbout(id) {
   // Someone who scanned the QR lands on a long post: bring the box to them.
   document.getElementById('smile-box').scrollIntoView({ block: 'center' })
   document.getElementById('join-btn').onclick = () => {
+    sharedAutoOk = true
     boxKeys[id].joined = true
     saveJson('smilebox.boxes', boxKeys)
     document.getElementById('smile-about').hidden = true
@@ -1774,15 +1805,28 @@ async function run() {
 
 // Start: a box link opens the about card (or goes straight in for an owner or a returning member);
 // anything else is the local box, exactly as before shared boxes existed.
-startBox().then(() => {
+// The about card is skipped only for a key the server confirmed as the owner's, or for someone
+// who already tapped Join on this device.
+startBox().then(async () => {
   renderControls()
+  if (linkedBox && linkKeys) {
+    try {
+      await adoptLinkKeys(linkedBox)
+    } catch (e) {
+      console.warn('Smilebox: could not check the link', e)
+    }
+  }
+  const entry = linkedBox && linkedBox !== 'missing' && boxKeys[linkedBox]
   if (linkedBox === 'missing') {
     history.replaceState(null, '', location.pathname)
     setNote('This box link is missing its key. Ask whoever shared it for the whole link.')
-  } else if (linkedBox && !boxKeys[linkedBox].owner && !boxKeys[linkedBox].joined) {
+  } else if (linkedBox && !entry) {
+    history.replaceState(null, '', location.pathname)
+    setNote("This box link doesn't open a box. The box may be gone, or its link replaced. Ask whoever shared it for a new link.")
+  } else if (entry && !entry.owner && !entry.joined) {
     showAbout(linkedBox)
     return
-  } else if (linkedBox) {
+  } else if (entry) {
     enterShared(linkedBox).catch(onShareError)
   }
   startCamera()

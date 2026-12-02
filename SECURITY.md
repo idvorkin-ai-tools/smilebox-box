@@ -43,16 +43,27 @@ The creator key does not open existing boxes.
 - The creator key is a Modal Secret; the server holds it in memory and compares its hash the same way. If it's unset, creation is refused.
 - In transit: HTTPS only, keys in request headers (`X-Box-Key`, `X-Creator-Key`), never in URLs the server sees.
 - In the browser: keys arrive in the URL fragment (never sent to servers or in `Referer`), are moved to localStorage and stripped from the address bar on load. The page sets `referrer: no-referrer` and loads no analytics.
+- A link's keys are trusted only as far as the server vouches for them: a key is stored as an owner key only if the server answers `role: owner` for it, a link can't replace a stored key unless the new one works, and a link can't replace the creator key without a confirmation.
+- Every script the page runs is served from this repo: MediaPipe Tasks Vision 1.2.3 (from the npm tarball, checked against the registry's sha512) and qrcode-generator 1.4.4 (checked against cdnjs's SRI hash) are vendored under `vendor/`. The page still loads the Fredoka font CSS from Google Fonts, the face model file from `storage.googleapis.com`, and the sample images from GitHub; none of those run code.
+
+## Consent
+
+- Anyone opening a box link on a new device sees the about card ("Your smile will be shared with everyone who has this box's link") and nothing is captured or uploaded until they tap "Join the box". Only a key the server confirms as the owner's skips the card.
+- Auto capture never uploads to someone else's box until the person has tapped on this visit (Join, or the Auto capture switch), even if they left it on in the local box.
+
 
 ## Abuse limits
 
-- Uploads: 200 KB counted on bytes received (not on `Content-Length`); must start with JPEG magic bytes, decode as JPEG and be at most 2000 px a side; re-encoded before storage, which removes EXIF (including GPS) and anything hidden after the image. Auth is checked before the image is decoded.
+- Bodies: a declared `Content-Length` over 201 KB is refused before anything reads it, and handlers that read a body stop at their own cap (200 KB for a smile, 1 KB for settings) on the bytes actually received.
+- Order of work for an upload: key check, then room in the box, then read the body, then decode. A stranger never gets a body read, and a full box never gets a decode.
+- Uploads: must start with JPEG magic bytes, contain at most 16 scans (a 200 KB file can hold ~14,000, which takes seconds to decode), decode as JPEG and be at most 1024 px a side. Then they are re-encoded, which drops EXIF (including GPS), comments, ICC/XMP and anything appended. Decoding runs in a worker thread, not on the event loop.
 - Per box: owner-set cap of 1 to 500 smiles (default 100). Full boxes refuse uploads unless the owner chose "let the oldest go".
 - Server-wide: at most 2000 boxes.
-- Per IP: 10 box creations an hour, 60 writes a minute, 600 reads a minute.
-- Expiry: a box and its smiles are deleted 30 days after its last activity.
-- CORS allows only the Smilebox site (`idvorkin-ai-tools.github.io`), idvork.in, localhost and Igor's tailnet preview host. That stops other websites from driving a visitor's browser; it does nothing against scripts, which is why every route needs a key.
-- Image responses set `X-Content-Type-Options: nosniff` and `Cache-Control: private`; everything else is JSON.
+- Per IP: 10 box creations an hour, 60 writes and 600 reads a minute counted only after the key checks out, and a separate 60 a minute for requests with a missing or wrong key, so a stranger on the party Wi-Fi can't use up the guests' write budget.
+- Expiry: a box and its smiles are deleted 30 days after its last activity, and 90 days after it was made however busy it is.
+- CORS allows only the Smilebox site (`idvorkin-ai-tools.github.io`), idvork.in and localhost. That stops other websites from driving a visitor's browser; it does nothing against scripts, which is why every route needs a key.
+- Image responses set `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`, so a deleted smile doesn't live on in browser caches.
+- The deployed image pins FastAPI, Starlette and Pillow to the versions in `uv.lock`.
 
 ## What the operator can see
 
@@ -60,11 +71,12 @@ Anyone with access to the Modal workspace can read the Volume, which means every
 
 ## Known gaps
 
+- **The site shares its origin with every idvorkin-ai-tools Pages site.** `https://idvorkin-ai-tools.github.io` is one origin, so a script on any other Pages site of that org can read Smilebox's localStorage (the stored keys, including the creator key) and can call the API cross-origin. The fix is a custom domain for this site (or serving the page from the Modal app); until then, keep the org's other Pages sites free of unpinned third-party scripts.
+- **The creator key stays in localStorage** so Igor unlocks a phone once. Storing it per session would be safer and more tedious.
 - **Anyone with the join link is a member.** A forwarded link or a photo of the QR works for whoever has it. Mitigation: the owner's "New join link", and keeping boxes small and short-lived.
 - **Members can download smiles.** Nothing technical stops a member saving the photos they can see; deleting a smile removes it from the server, not from anyone's device.
-- **Owner key loss.** The owner key lives in the creating device's localStorage (and wherever the owner pasted the owner link). There is no recovery; an unmanaged box still expires after 30 idle days.
-- **Rate limits are in memory, so they are weak.** The container scales to zero after 5 idle minutes and every restart or deploy resets the counts, so "10 creates an hour" is really "10 per container lifetime, at most an hour". Someone with many IPs can also spread requests out. Box creation is still gated by the creator key; the limits mainly slow down key guessing (hopeless anyway at 32 random bytes) and upload floods from a member.
-- **The site shares its origin with every idvorkin-ai-tools Pages site.** `https://idvorkin-ai-tools.github.io` is one origin, so a script on any other Pages site of that org can read Smilebox's localStorage (the stored keys) and can call the API cross-origin. Fix if it matters: a custom domain for this site.
-- **A crafted link can't overwrite stored keys,** since box ids are public: a link's keys for a box the device already knows are kept only if the server accepts them. But **localStorage is readable by any script on idvork.in.** The blog loads third-party scripts (CDN libraries). A compromised CDN script on that origin could read stored keys.
+- **A guest can't delete their own smile** (only the owner can), and **the owner key can't be rotated**: a leaked owner link means deleting the box.
+- **Owner key loss.** The owner key lives in the creating device's localStorage (and wherever the owner pasted the owner link). There is no recovery; an unmanaged box still expires.
+- **Rate limits are in memory, so they are weak.** The container scales to zero after 5 idle minutes and every restart or deploy resets the counts. Someone with many IPs can also spread requests out.
 - **No content moderation** beyond the owner's delete button.
-- **Expiry sweep vs a live container.** The daily sweep runs in its own container. The web container also refuses expired boxes on every request, so an expired box is never served, but its files can linger until the sweep's commit lands.
+- **Deploy overlap.** During a `modal deploy` an old and a new container may briefly both run. Each starts from the committed Volume, but two writers for a few seconds could lose one write.

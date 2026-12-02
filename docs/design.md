@@ -35,14 +35,15 @@ The web function runs with `max_containers=1`: one process owns the Volume, so a
 
 | Limit                  | Value                                                    | Why                                                       |
 | ---------------------- | -------------------------------------------------------- | --------------------------------------------------------- |
-| Smile size             | 200 KB, counted on the bytes received                    | The page sends ~480 px JPEGs of 30 to 60 KB               |
-| Smile format           | JPEG magic bytes, decodes with Pillow, ≤ 2000 px a side  | Then re-encoded, which drops EXIF/GPS and any appended data |
+| Smile size             | 200 KB, counted on the bytes received; a larger declared `Content-Length` is refused unread | The page sends ~480 px JPEGs of 30 to 60 KB |
+| Smile format           | JPEG magic bytes, ≤ 16 scans, decodes with Pillow, ≤ 1024 px a side | Then re-encoded (in a worker thread), which drops EXIF/GPS, comments and any appended data |
+| Settings body          | 1 KB                                                     | Read only after the owner key checks out                  |
 | Smiles per box         | owner sets 1 to 500, default 100                         | Igor's ask                                                |
 | When full              | owner picks: refuse (default) or drop the oldest         | Refuse means no member can push other people's smiles out |
 | Boxes on the server    | 2000                                                     | Belt and braces; creating already needs the creator key   |
-| Expiry                 | 30 days after the last activity                          | Faces shouldn't sit on a server forever                   |
+| Expiry                 | 30 days after the last activity, 90 days after creation at most | Faces shouldn't sit on a server forever           |
 
-**Expiry** is enforced twice: every request checks `last_activity` and deletes an expired box before answering, and a daily Modal cron (`sweep_expired`) deletes expired boxes nobody visits. Listing a box refreshes `last_activity` at most once an hour; adding, deleting and settings changes refresh it every time.
+**Expiry** is enforced twice: every request checks the box's age and deletes an expired box before answering, and `/health` sweeps every expired box at most every 6 hours. A daily Modal cron (`sweep_expired`) just calls `/health`, so the web container stays the Volume's only writer. Listing a box refreshes `last_activity` at most once an hour; adding, deleting and settings changes refresh it every time.
 
 ## Rate limits
 
@@ -51,20 +52,22 @@ Sliding window per client IP, per action:
 | Action                         | Limit           |
 | ------------------------------ | --------------- |
 | create a box                   | 10 an hour      |
-| writes (add, delete, settings) | 60 a minute     |
-| reads (list, image)            | 600 a minute    |
+| writes (add, delete, settings) | 60 a minute, counted after the key checks out |
+| reads (list, image)            | 600 a minute, counted after the key checks out |
+| missing or wrong key           | 60 a minute     |
 
 The counts live in memory and reset whenever the container restarts (it scales to zero after 5 idle minutes), so treat them as a speed bump, not a quota. The client IP is `request.client.host`. Modal's proxy strips any `X-Forwarded-For` the client sends and gives the app the real peer address (checked live on 2026-12-01), so the app ignores forwarding headers. Several phones on one wifi share an IP, which is why the read limit is generous.
 
 ## CORS
 
-`allow_origin_regex` matches exactly `https://idvorkin-ai-tools.github.io` (the site), `https://idvork.in`, `http://localhost` on any port, and `https://c-5004.squeaker-teeth.ts.net` on any port (Igor's tailnet previews). Methods `GET POST PATCH DELETE`; headers `X-Box-Key`, `X-Creator-Key`, `Content-Type`. The CORS middleware is the outermost layer, so `403`, `409` and `429` reach the page with CORS headers and the page can show the reason. CORS only limits browsers; the keys are what protect the data.
+`allow_origin_regex` matches exactly `https://idvorkin-ai-tools.github.io` (the site), `https://idvork.in`, and `http://localhost` on any port (local previews). Methods `GET POST PATCH DELETE`; headers `X-Box-Key`, `X-Creator-Key`, `Content-Type`. The CORS middleware is the outermost layer, so `403`, `409` and `429` reach the page with CORS headers and the page can show the reason. CORS only limits browsers; the keys are what protect the data.
 
 ## The page
 
 `index.html` at the repo root, served by GitHub Pages at https://idvorkin-ai-tools.github.io/smilebox-box/. Plain HTML and one script; libraries from CDNs (MediaPipe Tasks Vision from jsdelivr, qrcode-generator from cdnjs, Fredoka from Google Fonts). The blog's `/smilebox` post tells the story and links here.
 
-- `?box=<id>#k=<join>` on a new device opens the **about card**: a line about Smilebox, the consent line ("Your smile will be shared with everyone who has this box's link") and "Join the box". The camera starts only after that tap. "Not now" drops back to the local, on-device box.
+- Scripts are vendored under `vendor/` (MediaPipe Tasks Vision 1.2.3, qrcode-generator 1.4.4), so the page runs no third-party code.
+- `?box=<id>#k=<join>` on a new device opens the **about card**: a line about Smilebox, the consent line ("Your smile will be shared with everyone who has this box's link") and "Join the box". The camera starts only after that tap. "Not now" drops back to the local, on-device box. Only a key the server confirms as the owner's skips the card; a link's keys are stored by the role the server gives them. Auto capture stays off in someone else's box until a tap on this visit.
 - Images can't be `<img src>` URLs (they need the key header), so the page fetches each one as a blob, a smile ahead of the loop, and polls the list every 8 seconds while the tab is visible.
 - The owner sees "Manage this box": a grid of every smile with a delete ×, the count against the cap, the cap and when-full settings, "New join link", "Copy owner link" and "Delete this box".
 - Without a box link the page is the same local-only Smilebox it was: smiles in IndexedDB, nothing uploaded.
