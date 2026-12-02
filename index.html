@@ -329,6 +329,14 @@ main {
   right: 12px;
 }
 
+/* The country the smile was taken in (from the uploader's IP, looked up on the server). */
+#smile-flag {
+  top: 50px;
+  right: 12px;
+  padding: 0 8px;
+  font-size: 1.3rem;
+}
+
 #smile-flash {
   position: absolute;
   inset: 0;
@@ -976,6 +984,18 @@ main {
   text-align: center;
 }
 
+.sb-flag {
+  position: absolute;
+  left: 5px;
+  bottom: 5px;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: rgba(20, 16, 32, 0.6);
+  font-size: 1.1rem;
+  line-height: 1.5;
+  pointer-events: none;
+}
+
 .sb-tile.sb-going {
   opacity: 0.3;
 }
@@ -1156,6 +1176,7 @@ main {
     </div>
     <div id="smile-tag" class="sb-pill" hidden>Sample</div>
     <div id="smile-count" class="sb-pill" hidden></div>
+    <div id="smile-flag" class="sb-pill" role="img" hidden></div>
     <div id="smile-flash"></div>
     <div id="smile-countdown" aria-live="polite"></div>
     <div id="smile-toast" role="status" aria-live="polite"></div>
@@ -1189,7 +1210,7 @@ main {
       <svg class="sb-arc" viewBox="0 0 132 66" aria-hidden="true"><path d="M8 8 Q66 92 124 8" fill="none" stroke="#ffc83d" stroke-width="12" stroke-linecap="round"/></svg>
       <div class="sb-about-title" role="heading" aria-level="2">This is a smilebox.</div>
       <p>Igor dreamed it up in 2012: look at the box to see the smiles inside, and smile at it to add yours.</p>
-      <p class="sb-consent" id="about-consent">Your smile will be shared with everyone who has this box's link.</p>
+      <p class="sb-consent" id="about-consent">Your smile will be shared with everyone who has this box's link, with a flag for the country you're in.</p>
       <button id="join-btn" type="button">Join the box</button>
       <a id="about-skip" href="?local=1">Use it on my own (nothing uploaded)</a>
     </div>
@@ -1351,6 +1372,26 @@ function track(name, box) {
 }
 const boxKind = id => (id === DEFAULT_BOX.id ? 'shared' : 'private')
 // ---- END USAGE COUNTS ----
+
+// A smile's country (ISO code from the server) as a flag emoji, or '' for none or anything odd.
+const COUNTRY_RE = /^[A-Z]{2}$/
+function flagEmoji(code) {
+  if (typeof code !== 'string' || !COUNTRY_RE.test(code)) return ''
+  return String.fromCodePoint(...[...code].map(c => 0x1f1e6 + c.charCodeAt(0) - 65))
+}
+function setFlag(el, code) {
+  const flag = flagEmoji(code)
+  el.textContent = flag
+  el.hidden = !flag
+  if (flag) el.setAttribute('aria-label', `Taken in ${code}`)
+  else el.removeAttribute('aria-label')
+}
+function flagBadge(code) {
+  const span = document.createElement('span')
+  span.className = 'sb-flag'
+  setFlag(span, code)
+  return span
+}
 
 function loadJson(key, fallback) {
   try {
@@ -1627,6 +1668,7 @@ function showItem(item) {
       img.classList.remove('active')
     })
     document.getElementById('smile-tag').hidden = true
+    setFlag(document.getElementById('smile-flag'), '')
     shownKey = null
     return
   }
@@ -1645,6 +1687,7 @@ function showItem(item) {
     box.dataset.shown = item.key
     setLoading(false)
     document.getElementById('smile-tag').hidden = !(item.sample || share)
+    setFlag(document.getElementById('smile-flag'), share ? item.country : '')
   }
   next.onerror = () => {
     // A sample (or a shared smile) that won't load drops out of the loop instead of showing a broken image.
@@ -1895,7 +1938,11 @@ async function refreshShared() {
   share.settings = { max: data.max_smiles, hardMax: data.hard_max_smiles, whenFull: data.when_full }
   share.managers = data.managers || null
   const old = new Map(share.smiles.map(s => [s.id, s]))
-  share.smiles = data.smiles.map(s => old.get(s.id) || { key: `box-${s.id}`, id: s.id, url: null, sample: false })
+  share.smiles = data.smiles.map(s => {
+    const item = old.get(s.id) || { key: `box-${s.id}`, id: s.id, url: null, sample: false }
+    item.country = s.country || '' // an older server sends none: no flag
+    return item
+  })
   const kept = new Set(share.smiles.map(s => s.id))
   old.forEach((s, id) => {
     if (!kept.has(id) && s.url) URL.revokeObjectURL(s.url)
@@ -2310,7 +2357,7 @@ function renderAdmin() {
       x.textContent = '×'
       x.setAttribute('aria-label', 'Delete this smile')
       x.addEventListener('click', () => deleteSmile(item.id, tile))
-      tile.append(img, x)
+      tile.append(img, flagBadge(item.country), x)
       tiles.set(item.id, tile)
       smileUrl(item).then(url => (img.src = url), () => {})
     }
@@ -2666,7 +2713,7 @@ function showAbout(id) {
   document.getElementById('smile-about').hidden = false
   if (id === DEFAULT_BOX.id) {
     document.getElementById('about-consent').textContent =
-      'This is the shared Smilebox: your smile will be shown to everyone who opens this site.'
+      "This is the shared Smilebox: your smile will be shown to everyone who opens this site, with a flag for the country you're in."
   }
   // Someone who scanned the QR lands on a long post: bring the box to them.
   document.getElementById('smile-box').scrollIntoView({ block: 'center' })
@@ -2867,6 +2914,7 @@ startBox().then(async () => {
 <footer class="sb-foot">
   Smiles you capture stay on your phone unless you join a shared box. Faces are found on your phone, not on a server.
   <a href="https://github.com/idvorkin-ai-tools/smilebox-box">Source and security notes</a>.
+  <br>Country flags: <a href="https://db-ip.com">IP Geolocation by DB-IP</a> (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>), looked up on the server; your IP address isn't kept.
 </footer>
 </body>
 </html>

@@ -19,6 +19,7 @@ The bare site (https://idvorkin-ai-tools.github.io/smilebox-box/, no `?box=`) op
 | Asset           | Why it matters                                                                                       |
 | --------------- | ---------------------------------------------------------------------------------------------------- |
 | Smiles (JPEGs)  | Photos of people's faces, often at private gatherings. The most sensitive thing here.               |
+| Smile countries | The two-letter country each smile was uploaded from, shown as a flag to everyone who sees the smile |
 | Join keys       | Anyone holding one sees every face in that box and can add photos to it (the shared Smilebox's join key is public on purpose) |
 | Owner keys      | Delete any smile or the whole box, change the cap, replace the join link                             |
 | Creator key     | Make new boxes, which is what stops strangers using this as free photo storage                       |
@@ -59,6 +60,7 @@ The creator key and the creator account do not open existing boxes; a box made b
 - In the browser: keys arrive in the URL fragment (except the shared Smilebox's public join key, which is in the page itself) (never sent to servers or in `Referer`), are moved to localStorage and stripped from the address bar on load. The page sets `referrer: no-referrer`.
 - A link's keys are trusted only as far as the server vouches for them: a key is stored as an owner key only if the server answers `role: owner` for it, a link can't replace a stored key unless the new one works, and a link can't replace the creator key without a confirmation.
 - Every script the page runs is served from this repo: MediaPipe Tasks Vision 1.2.3 (from the npm tarball, checked against the registry's sha512), qrcode-generator 1.4.4 (checked against cdnjs's SRI hash), and the Umami Cloud tracker (`vendor/umami.js`, fetched from https://cloud.umami.is/script.js on 2026-12-02, sha256 `417a0b92f86899cb94acadcfabc431f1dbff2cb8d2b131f029580e3fd26713dd`) are vendored under `vendor/`. The page still loads the Fredoka font CSS from Google Fonts, the face model file from `storage.googleapis.com`, and the sample images from GitHub; none of those run code.
+- The IP-to-country database is DB-IP Country Lite ([db-ip.com](https://db-ip.com), CC BY 4.0, credited in the page footer), the December 2026 file (`vendor/dbip-country-lite-2026-12.mmdb.gz`, downloaded 2026-12-02). Its unpacked sha256 is pinned in `geo.py` (`83d74f5ddede7aa8a842e4025318f5428e06db969593a9210b92c80b17c09c1d`) and checked when the server starts; DB-IP's published SHA1 for that file, `4b021e5c70e810a04ef3eee0eafe85b4b232dd9c`, matched. A file that doesn't match turns flags off (`/health` answers `"geo": false`); uploads still work. It is read by `maxminddb` 3.3.0, pinned like the other server dependencies.
 - Usage counts: anonymous, cookieless usage counts via [Umami](https://umami.is) 3.5.0, self-hosted: the Umami server runs on Igor's own Modal account (`analytics/umami_modal.py`, `https://idvorkin--smilebox-umami.us-east.modal.run`) and keeps its data in Igor's Neon Postgres (database `umami`). No third-party analytics service is involved. It counts page views and four events: `join`, `smile`, `undo` and `box_created`, each tagged at most with the kind of box (`shared` or `private`). The on-device box (`?local=1`) sends no `smile` event, so "nothing uploaded" holds for its smiles; opening it still counts a page view of the bare path. No faces, keys or box ids are sent: the script drops the query string and fragment, and the page's `smileboxUmamiBeforeSend` hook rewrites every payload to the bare page path and the referring site's origin and drops any other event or property. It honours Do Not Track. Who sees what: the Modal container that receives `/api/send` sees each visitor's IP address and user agent, as any web host would; Umami uses the IP only in memory, to look up country/region/city and to hash an anonymous session id with a rotating salt, and does not store it. Neon stores the derived rows (path, referrer origin, browser, OS, device, screen size, language, coarse location, event names and box kinds). Only Igor can log in to the dashboard; the admin login lives outside the repo. The website ID in `index.html` is public by design, so anyone can post made-up counts; treat the numbers as indicative. Keep `UMAMI_SCRIPT` on the vendored copy: a script served by the Umami host is code this repo doesn't pin.
 
 ## Sign-in (owners and co-managers)
@@ -75,9 +77,16 @@ The creator key and the creator account do not open existing boxes; a box made b
 - **Co-managers** can delete smiles, change the cap and make a new join link; they can't delete the box, see the owner link, or change who manages it. Removing one ends their manager role on their next request, but **not a join link they hold**: a co-manager who made a new join link keeps it, and with it member access (see every smile, add one). After removing someone, also tap "New join link". At most 20 people manage one box.
 - **Old owner links keep working**, and the creator key stays as the break-glass way to make boxes.
 
+## Country flags
+
+- At upload the server looks up the client's IP address (`request.client.host`, the real peer on Modal; see the design doc) in the DB-IP file it carries. The lookup is a local call: no address is sent anywhere.
+- Only the two-letter ISO code is kept, in the box's `meta.json` next to the smile id. The IP address is never written to disk or returned in a response (a test uploads from a known address and scans every file and response for it). As before, the in-memory rate limiter holds client IPs for its window.
+- The code is shown as a flag on the smile to everyone who can see the box, and the about card says so. It is the country of the network, not the person: a VPN or a roaming phone shows somewhere else, and private or unknown addresses get no flag. Smiles from before this change have none.
+- Deleting a smile (owner, undo, a full box letting the oldest go) deletes its country with it.
+
 ## Consent
 
-- Anyone opening a box link, or the bare site, on a new device sees the about card ("Your smile will be shared with everyone who has this box's link"; for the shared Smilebox, "your smile will be shown to everyone who opens this site") and nothing is captured or uploaded until they tap "Join the box". Only a key the server confirms as the owner's skips the card.
+- Anyone opening a box link, or the bare site, on a new device sees the about card ("Your smile will be shared with everyone who has this box's link, with a flag for the country you're in"; for the shared Smilebox, "your smile will be shown to everyone who opens this site, with a flag …") and nothing is captured or uploaded until they tap "Join the box". Only a key the server confirms as the owner's skips the card.
 - Auto capture never uploads to someone else's box until the person has tapped on this visit (Join, or the Auto capture switch), even if they left it on in the local box.
 - The first auto capture in a shared box on a device shows a notice next to the camera ("Your smile was added to this Smilebox. Everyone with the box's link can see it.") with "Remove my smile" and "Got it", and auto capture pauses until it goes, so a first smile never goes in unnoticed. Later captures show "Added. Others can see it." beside the remove button.
 
@@ -93,11 +102,11 @@ The creator key and the creator account do not open existing boxes; a box made b
 - Expiry: a box and its smiles are deleted 30 days after its last activity, and 90 days after it was made however busy it is. Boxes listed in `PERMANENT_BOXES` (only the shared Smilebox) never expire.
 - CORS allows only the Smilebox site (`idvorkin-ai-tools.github.io`), idvork.in and localhost. That stops other websites from driving a visitor's browser; it does nothing against scripts, which is why every route needs a key.
 - Image responses set `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`, so a deleted smile doesn't live on in browser caches.
-- The deployed image pins FastAPI, Starlette and Pillow to the versions in `uv.lock`.
+- The deployed image pins FastAPI, Starlette, Pillow, PyJWT, cryptography and maxminddb to the versions in `uv.lock`.
 
 ## What the operator can see
 
-Anyone with access to the Modal workspace can read the Volume, which means every smile in every box, and the emails of each box's owners and co-managers. They can also see request logs (method, path, status, timing), which contain box ids and smile ids but never keys or sessions. Modal itself, as the host, can see the same. Anyone with access to the Neon project sees the sign-in accounts (emails, names, Google profile pictures) and their sign-in history; the server relays each sign-in code, so it sees codes in transit.
+Anyone with access to the Modal workspace can read the Volume, which means every smile in every box with its country code, and the emails of each box's owners and co-managers. They can also see request logs (method, path, status, timing), which contain box ids and smile ids but never keys or sessions. Modal itself, as the host, can see the same. Anyone with access to the Neon project sees the sign-in accounts (emails, names, Google profile pictures) and their sign-in history; the server relays each sign-in code, so it sees codes in transit.
 
 ## Security reviews
 

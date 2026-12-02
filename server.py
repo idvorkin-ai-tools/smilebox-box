@@ -2,7 +2,8 @@
 
 Layout on disk (the Modal Volume in production, a tmp dir in tests):
 
-    <root>/boxes/<box_id>/meta.json     hashes of the two secrets, timestamps, settings, managers
+    <root>/boxes/<box_id>/meta.json     hashes of the two secrets, timestamps, settings, managers,
+                                        and per smile its country code (never an IP address)
     <root>/boxes/<box_id>/<smile_id>.jpg
     <root>/auth/sessions.json           signed-in Smilebox sessions (hashes only) -> email
 
@@ -93,6 +94,7 @@ RATE_LIMITS = {
 }
 
 BOX_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16}$")
+COUNTRY_RE = re.compile(r"^[A-Z]{2}$")
 SMILE_ID_RE = re.compile(r"^\d{13}-[0-9a-f]{6}$")
 KEY_HEADER = "X-Box-Key"
 CREATOR_HEADER = "X-Creator-Key"
@@ -192,6 +194,7 @@ def create_app(
     creator_emails: frozenset[str] = frozenset(),
     public_url: str = API_URL,
     return_pages: frozenset[str] = frozenset({SITE_URL}),
+    country_of: Callable[[str], str | None] | None = None,
 ) -> FastAPI:
     # Boxes are made by a signed-in creator account (Igor) or, as break-glass, the creator secret.
     # No secret and no creator emails configured = nobody can.
@@ -398,7 +401,7 @@ def create_app(
     def health() -> dict[str, bool]:
         if clock() - last_sweep[0] > SWEEP_EVERY:
             sweep()
-        return {"ok": True}
+        return {"ok": True, "geo": country_of is not None}
 
     @app.post("/boxes", status_code=201)
     def create_box(request: Request) -> dict[str, Any]:
@@ -447,7 +450,7 @@ def create_app(
             "role": role,
             # Only an owner sees who else manages the box (their emails).
             **({"managers": managers_list(meta)} if role == "owner" else {}),
-            "smiles": [{"id": i, "created": int(i[:13]) / 1000} for i in ids],
+            "smiles": [smile_info(meta, i) for i in ids],
             **settings(meta),
             "expires": None
             if box_id in permanent_boxes
@@ -470,7 +473,23 @@ def create_app(
         jpeg = await run_in_threadpool(clean_jpeg, data)
         return await run_in_threadpool(store_smile, request, box_id, jpeg)
 
+    def country(request: Request) -> str | None:
+        """The uploader's country, looked up offline from the client IP. Only the code is kept."""
+        if country_of is None:
+            return None
+        code = country_of(client_ip(request))
+        return code if isinstance(code, str) and COUNTRY_RE.match(code) else None
+
+    def smile_info(meta: dict, smile_id: str) -> dict[str, Any]:
+        """What members see about a smile: its id, when, and its country if known."""
+        info: dict[str, Any] = {"id": smile_id, "created": int(smile_id[:13]) / 1000}
+        code = meta.get("smiles", {}).get(smile_id, {}).get("country")
+        if code:
+            info["country"] = code
+        return info
+
     def store_smile(request: Request, box_id: str, jpeg: bytes) -> dict[str, Any]:
+        code = country(request)
         with lock:
             # Check the key again (uncounted): the box may have been deleted, or the join link
             # replaced, while the image was decoding.
@@ -482,26 +501,29 @@ def create_app(
                 if settings(meta)["when_full"] != "drop_oldest":
                     raise HTTPException(409, f"This box is full ({cap} smiles).")
                 for old in ids[cap - 1 :]:
-                    remove_smile(box_id, old)
+                    remove_smile(box_id, meta, old)
             smile_id = f"{int(clock() * 1000):013d}-{secrets.token_hex(3)}"
             (box_dir(box_id) / f"{smile_id}.jpg").write_bytes(jpeg)
             # A single-use token that lets whoever uploaded this smile take it back for
             # UNDO_WINDOW_SECONDS. Only its hash is stored, next to the smile; it opens nothing else.
             undo_token = secrets.token_urlsafe(24)
             (box_dir(box_id) / f"{smile_id}.undo").write_text(_hash(undo_token))
-            touch(box_id, meta, force=True)
+            if code:
+                meta.setdefault("smiles", {})[smile_id] = {"country": code}
+            touch(box_id, meta, force=True)  # writes meta.json, with the smile's entry
             on_write()
         return {
-            "id": smile_id,
-            "created": int(smile_id[:13]) / 1000,
+            **smile_info(meta, smile_id),
             "undo_token": undo_token,
             "undo_seconds": UNDO_SECONDS,
             "undo_window_seconds": UNDO_WINDOW_SECONDS,
         }
 
-    def remove_smile(box_id: str, smile_id: str) -> None:
+    def remove_smile(box_id: str, meta: dict, smile_id: str) -> None:
+        """Delete a smile, its undo token and its entry in meta (the caller writes meta)."""
         (box_dir(box_id) / f"{smile_id}.jpg").unlink(missing_ok=True)
         (box_dir(box_id) / f"{smile_id}.undo").unlink(missing_ok=True)
+        meta.get("smiles", {}).pop(smile_id, None)
 
     @app.get("/boxes/{box_id}/smiles/{smile_id}")
     def get_smile(box_id: str, smile_id: str, request: Request) -> Response:
@@ -525,7 +547,7 @@ def create_app(
             path = box_dir(box_id) / f"{smile_id}.jpg"
             if not SMILE_ID_RE.match(smile_id) or not path.exists():
                 raise HTTPException(404, "no such smile")
-            remove_smile(box_id, smile_id)
+            remove_smile(box_id, meta, smile_id)
             touch(box_id, meta, force=True)
             on_write()
         return {"deleted": smile_id}
@@ -546,7 +568,7 @@ def create_app(
                     undo_path.unlink(missing_ok=True)  # expired: nothing left to try
             if not ok:
                 raise HTTPException(403, "too late to remove that smile, or wrong token")
-            remove_smile(box_id, smile_id)  # removes the token too: single use
+            remove_smile(box_id, meta, smile_id)  # removes the token too: single use
             touch(box_id, meta, force=True)
             on_write()
         return {"deleted": smile_id}
@@ -791,6 +813,7 @@ def creator_emails_from_env() -> frozenset[str]:
 
 
 def app_from_env() -> FastAPI:
+    from geo import load_countries
     from neon_auth import NeonAuth
 
     return create_app(
@@ -799,4 +822,5 @@ def app_from_env() -> FastAPI:
         permanent_boxes=PERMANENT_BOXES,
         sign_in=NeonAuth(NEON_AUTH_URL, origin=API_URL),
         creator_emails=creator_emails_from_env(),
+        country_of=load_countries(),
     )
