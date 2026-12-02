@@ -1,6 +1,6 @@
 # smilebox-box
 
-Shared storage for [Smilebox](https://idvork.in/smilebox): a box that captures smiles. Igor makes a box, shows its QR code, and everyone who scans it can see the smiles inside and add their own. The box's owner can delete any smile, cap the box's size, replace the join link and delete the box.
+Shared storage for [Smilebox](https://idvork.in/smilebox): a box that captures smiles. Igor makes a box, shows its QR code, and everyone who scans it can see the smiles inside and add their own. The box's owner can delete any smile, cap the box's size, replace the join link and delete the box. Owners can sign in (Google or an emailed code) to manage their boxes from any phone, and add co-managers by email; guests never sign in.
 
 **Open it: https://idvorkin-ai-tools.github.io/smilebox-box/** opens the shared Smilebox, a public box anyone can look in and add a smile to (after a "Join the box" card). `?local=1` is the on-device version that uploads nothing. The story behind it: [idvork.in/smilebox](https://idvork.in/smilebox).
 
@@ -28,11 +28,14 @@ This repo holds both halves: the page (`index.html`, served by GitHub Pages) and
 | File                   | What it is                                                                        |
 | ---------------------- | --------------------------------------------------------------------------------- |
 | `index.html`           | The whole app: camera and smile detection (MediaPipe, on the phone), the loop, local and shared boxes, about card, QR, owner view |
-| `server.py`            | The whole API: storage, auth, limits, CORS. No Modal import.                      |
+| `server.py`            | The whole API: storage, keys, sessions, co-managers, limits, CORS. No Modal import. |
+| `neon_auth.py`         | Sign-in relayed to Neon Auth (email code, Google) and JWT verification against Neon's JWKS |
 | `modal_app.py`         | Deploys `server.py` on one Modal container with a Volume, plus a daily expiry job |
 | `tests/test_server.py` | API tests against a FastAPI `TestClient` and a temp directory                     |
 | `tests/test_types.py`  | Runs `ty check` over the repo, so the test run fails on a type error             |
 | `tests/e2e_browser.cjs` | Two-phone browser test of the live server through the Smilebox page (Playwright, fake camera) |
+| `tests/test_auth.py`   | JWT verification (local Ed25519 key), the Neon relay (fake HTTP) and the sign-in, session and co-manager routes |
+| `tests/auth_browser.cjs` | The page's sign-in: email code, Google return and its nonce, co-manager view, "Link to my account" (Playwright, API stubbed) |
 | `analytics/umami_modal.py` | The self-hosted Umami (official `ghcr.io/umami-software/umami:3.5.0` image) on Modal, app `smilebox-umami` |
 | `analytics/make_secret.py` | Builds the Modal Secret `smilebox-umami` (Neon URLs, `APP_SECRET`) from `analytics/.env.local` without printing values |
 | `analytics/neon.ts`    | Neon project policy (`neon init` / `neon deploy`); `.env.local` it writes is gitignored |
@@ -48,14 +51,17 @@ That includes `ty check` (`tests/test_types.py`). New and changed Python is full
 
 ## Deploy
 
-Needs the Modal CLI logged in (`uvx modal token new`) and a Modal Secret named `smilebox-creator` holding `SMILEBOX_CREATOR_SECRET`, the key that may create boxes:
+Needs the Modal CLI logged in (`uvx modal token new`), a Modal Secret named `smilebox-creator` holding `SMILEBOX_CREATOR_SECRET` (the break-glass key that may create boxes), and `smilebox-auth` holding `SMILEBOX_CREATOR_EMAILS` (comma-separated accounts that may create boxes):
 
 ```bash
 uvx modal secret create smilebox-creator --from-json creator.json   # {"SMILEBOX_CREATOR_SECRET": "..."}
+uvx modal secret create smilebox-auth SMILEBOX_CREATOR_EMAILS=you@example.com
 MODAL_IMAGE_BUILDER_VERSION=2025.06 uvx modal deploy modal_app.py
 ```
 
-The creator unlocks "Make a shared box" on a device by opening `https://idvorkin-ai-tools.github.io/smilebox-box/?local=1#creator=<secret>` once (the button lives in the local box).
+Sign-in uses Neon Auth on the Neon project's `production` branch (`NEON_AUTH_URL` in `server.py`). The branch must list the API (`https://idvorkin--smilebox.us-east.modal.run`) as a trusted domain and have email-and-password sign-up off; see [docs/design.md](docs/design.md#signing-in-owners-and-co-managers).
+
+The creator account sees "Make a shared box" once signed in. Break-glass: the creator unlocks it on a device by opening `https://idvorkin-ai-tools.github.io/smilebox-box/?local=1#creator=<secret>` once (the button lives in the local box).
 
 Usage counts (Umami on Modal, data on Neon). Needs the Neon CLI signed in; run in `analytics/`:
 
@@ -67,26 +73,32 @@ MODAL_IMAGE_BUILDER_VERSION=2025.06 uvx modal deploy umami_modal.py
 
 The Umami image is Alpine, so the Modal image adds Alpine's own Python. It scales to zero; a cold start (start script, migration check, Neon wake) takes 20 to 30 seconds (a minute on the first deploy), and the tracker's request waits for it. To bump Umami, change `UMAMI_IMAGE`, redeploy, and diff the server's `/script.js` against `vendor/umami.js` (payload and `/api/send` must still match).
 
-Preview the page locally with `python3 -m http.server 4613` and open `http://localhost:4613/` (localhost is in the server's CORS list). The usage-count test: `NODE_PATH=<dir with playwright>/node_modules node tests/umami_browser.cjs`. The e2e test: `PAGE=http://localhost:4613/ CLIP=<face>.y4m NODE_PATH=<dir with playwright>/node_modules node tests/e2e_browser.cjs`; it never uploads to the shared Smilebox (its upload is blocked, and the owner view is mocked).
+The sign-in browser test: `NODE_PATH=<dir with playwright>/node_modules node tests/auth_browser.cjs`. Preview the page locally with `python3 -m http.server 4613` and open `http://localhost:4613/` (localhost is in the server's CORS list). The usage-count test: `NODE_PATH=<dir with playwright>/node_modules node tests/umami_browser.cjs`. The e2e test: `PAGE=http://localhost:4613/ CLIP=<face>.y4m NODE_PATH=<dir with playwright>/node_modules node tests/e2e_browser.cjs`; it never uploads to the shared Smilebox (its upload is blocked, and the owner view is mocked).
 
 ## API
 
-Every box call sends its key in the `X-Box-Key` header: the join key (view and add) or the owner key (everything).
+Every box call sends its key in the `X-Box-Key` header: the join key (view and add) or the owner key (everything). A signed-in owner or co-manager sends `X-Session` instead of (or as well as) a key; "owner" and "manager" below include those accounts.
 
 | Method and path                      | Who                            | Does                                                                                     |
 | ------------------------------------ | ------------------------------ | ---------------------------------------------------------------------------------------- |
-| `POST /boxes`                        | creator (`X-Creator-Key`)      | Makes a box; returns `box_id`, `join_key`, `owner_key`                                   |
-| `GET /boxes/{id}/smiles`             | member or owner                | Lists smile ids (newest first), your role, the cap and when the box expires              |
+| `POST /boxes`                        | creator (`X-Creator-Key`, or a creator account's `X-Session`) | Makes a box; returns `box_id`, `join_key`, `owner_key`. Made by the account, it is also owned by it |
+| `GET /boxes/{id}/smiles`             | member, manager or owner       | Lists smile ids (newest first), your role (`member`, `manager`, `owner`), the cap and when the box expires; owners also get `managers` |
 | `POST /boxes/{id}/smiles`            | member or owner                | Adds a JPEG (body is the image, at most 200 KB)                                          |
 | `GET /boxes/{id}/smiles/{smile}`     | member or owner                | The image                                                                                |
-| `DELETE /boxes/{id}/smiles/{smile}`  | owner                          | Deletes one smile                                                                        |
+| `DELETE /boxes/{id}/smiles/{smile}`  | owner or manager               | Deletes one smile                                                                        |
 | `DELETE /boxes/{id}/smiles/{smile}/undo` | the uploader (box key + `X-Undo-Token`) | "Remove my smile": within 10 s of the upload, with the single-use token the upload returned |
-| `PATCH /boxes/{id}`                  | owner                          | Sets `max_smiles` (1 to 500, default 100) and `when_full` (`reject` or `drop_oldest`)    |
-| `POST /boxes/{id}/join-key`          | owner                          | New join key; the old one stops working                                                  |
+| `PATCH /boxes/{id}`                  | owner or manager               | Sets `max_smiles` (1 to 500, default 100) and `when_full` (`reject` or `drop_oldest`)    |
+| `POST /boxes/{id}/join-key`          | owner or manager               | New join key; the old one stops working                                                  |
 | `DELETE /boxes/{id}`                 | owner                          | Deletes the box and every smile in it                                                    |
+| `PATCH /boxes/{id}/managers`         | owner                          | `{email, role}`: role `manager` or `owner` adds, `null` removes. Signed in with the owner key, your own email as owner links the box to your account |
+| `POST /auth/code`                    | anyone (rate-limited)          | Emails a sign-in code to `{email}`                                                       |
+| `POST /auth/code/verify`             | anyone (rate-limited)          | `{email, code}` → `{session, email, creator}`                                            |
+| `POST /auth/google`                  | anyone (rate-limited)          | `{return_to, nonce}` → `{url}` to open; comes back to `return_to#session=…&nonce=…`      |
+| `GET /me`                            | signed in                      | `{email, creator, boxes: [{id, role, created}]}`                                         |
+| `DELETE /auth/session`               | signed in                      | Signs out                                                                                |
 
 ## Follow-ups
 
 - **Pages off a box.** Igor's idea was "set up a site, join a box, and have all the pages off of that". Today there is one page. Next candidates: a slideshow page for a TV at a party (`/smilebox/show?box=…`), and a print/contact-sheet page for the owner.
-- **Owner recovery.** The owner key lives in the creator's localStorage and the "Copy owner link". Lose both and the box can't be managed; it still expires after 30 idle days.
+- **Owner recovery.** A box linked to an owner's account is recoverable by signing in. A key-only box still lives only in the creator's localStorage and the "Copy owner link"; lose both and it can't be managed (it still expires after 30 idle days).
 - **Persistent rate limits.** The limiter is in memory, so a container restart resets it. Fine at this scale; move it to a Modal Dict if abuse ever shows up.

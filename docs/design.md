@@ -20,13 +20,45 @@ A smilebox shows the smiles inside it and captures new ones. A shared box puts t
 - An unknown box and a wrong key both answer `403`, so box ids can't be probed.
 - **Rotation**: `POST /boxes/{id}/join-key` replaces the join hash. Everyone holding the old link, including people who already joined, gets `403` on their next request; the page tells them to ask for a new link.
 
+## Signing in: owners and co-managers
+
+Keys are still how guests get in: a join link, never an account. Owners and the people helping them can also sign in, so a box can be managed from any phone without passing an owner link around.
+
+- **Who signs in:** box owners and co-managers only. Two ways, both without a password: **Google**, or an **emailed code**. Password sign-up is switched off on the Neon branch, so nobody can pre-register someone else's address with a password that would outlive their later sign-in.
+- **Who is who:** an account is its verified email, lowercased. Google and a code to the same address are the same person to Smilebox.
+- **Roles on a box:** `member` (the join key), `manager` (a co-manager's account), `owner` (the owner key, or an owner's account). A request gets the best role among its key and its session.
+
+|                                   | member | co-manager | owner |
+| --------------------------------- | ------ | ---------- | ----- |
+| see and add smiles                | yes    | yes        | yes   |
+| delete smiles, cap, new join link |        | yes        | yes   |
+| delete the box                    |        |            | yes   |
+| add or remove co-managers/owners  |        |            | yes   |
+
+- **Making boxes:** a signed-in account listed in `SMILEBOX_CREATOR_EMAILS` (Modal Secret `smilebox-auth`; Igor's) makes boxes it owns by account. The creator key still works as the break-glass way. Either way the new box also gets an owner key, so the owner link keeps working.
+- **Old boxes:** whoever holds the owner key and is signed in taps "Link to my account" (a `PATCH /boxes/{id}/managers` with their own email as owner, authorised by the owner key).
+
+### Why the server relays to Neon Auth
+
+Neon Auth (managed Better Auth, on the Neon project's `production` branch, database `neondb`) keeps its session in a `SameSite=None; Partitioned` cookie on `neon.tech`. The page is on `github.io`, so for the page that cookie is a third-party cookie: Chromium kept it, but WebKit dropped it (tried 2026-12-02: `/token` answered 401 after a successful sign-up), and iPhones are what Smilebox runs on. So the page never talks to Neon. `neon_auth.py` does, from the server:
+
+1. **Email code:** `POST /auth/code` → Neon `email-otp/send-verification-otp` (type `sign-in`). `POST /auth/code/verify` → Neon `sign-in/email-otp`, which answers with Neon's session cookie.
+2. **Google:** `POST /auth/google` → Neon `sign-in/social` with a callback on this server; the server keeps Neon's challenge cookie in memory for 10 minutes and the page goes to the URL it gets back. Neon sends the browser to `GET /auth/google/callback?p=…&neon_auth_session_verifier=…`, and the server swaps the verifier (with the challenge cookie) for Neon's session.
+3. Either way the server then asks Neon's `get-session` for the JWT (`set-auth-jwt`), **verifies it against Neon's JWKS** (EdDSA only; issuer and audience the auth URL's origin; unexpired; `emailVerified` true; not banned), signs out of the Neon session, and makes its own **Smilebox session**: 32 random bytes, stored as a SHA-256 hash in `auth/sessions.json` on the Volume, good for 30 days. The page gets it in the response body (code) or in the URL fragment of the redirect back (Google), keeps it in localStorage and sends it as `X-Session`.
+4. The Google redirect goes only to a page on the CORS origins, and carries back a nonce the page made; the page accepts the session only if the nonce matches the one it put in sessionStorage, so a link with someone else's session can't sign a visitor in as them.
+
+### Why membership lives on the Volume, not in Neon Postgres
+
+Who manages a box is a `managers` map (`email → owner|manager`, at most 20) in that box's `meta.json`. It is read on the same request, under the same lock, as the keys it sits next to; it is deleted with the box when the box expires or is deleted; and the web container stays the one writer of everything. Postgres would add a connection secret on Modal, a second source of truth to keep in step with box expiry, and a network hop on every request. Neon holds only the accounts. `GET /me` finds an account's boxes by reading every `meta.json` (at most 2000).
+
 ## Storage
 
 One Modal Volume, `smilebox-data`:
 
 ```
-boxes/<box_id>/meta.json          {join_hash, owner_hash, created, last_activity, max_smiles, when_full}
+boxes/<box_id>/meta.json          {join_hash, owner_hash, created, last_activity, max_smiles, when_full, managers}
 boxes/<box_id>/<smile_id>.jpg     smile_id = <13-digit ms timestamp>-<6 hex>, so names sort newest-last
+auth/sessions.json                {sha256(session): {email, created, expires}}
 ```
 
 The web function runs with `max_containers=1`: one process owns the Volume, so a single lock serialises writes and the in-memory rate limiter sees every request. The Volume is committed after every write. Ids are checked against strict regexes before they touch a path.
@@ -55,12 +87,14 @@ Sliding window per client IP, per action:
 | writes (add, delete, settings) | 60 a minute, counted after the key checks out |
 | reads (list, image)            | 600 a minute, counted after the key checks out |
 | missing or wrong key           | 60 a minute     |
+| sign-in calls                  | 20 an hour      |
+| codes emailed to one address   | 3 per 15 minutes (per address, not per IP) |
 
 The counts live in memory and reset whenever the container restarts (it scales to zero after 5 idle minutes), so treat them as a speed bump, not a quota. The client IP is `request.client.host`. Modal's proxy strips any `X-Forwarded-For` the client sends and gives the app the real peer address (checked live on 2026-12-01), so the app ignores forwarding headers. Several phones on one wifi share an IP, which is why the read limit is generous.
 
 ## CORS
 
-`allow_origin_regex` matches exactly `https://idvorkin-ai-tools.github.io` (the site), `https://idvork.in`, and `http://localhost` on any port (local previews). Methods `GET POST PATCH DELETE`; headers `X-Box-Key`, `X-Creator-Key`, `Content-Type`. The CORS middleware is the outermost layer, so `403`, `409` and `429` reach the page with CORS headers and the page can show the reason. CORS only limits browsers; the keys are what protect the data.
+`allow_origin_regex` matches exactly `https://idvorkin-ai-tools.github.io` (the site), `https://idvork.in`, and `http://localhost` on any port (local previews). Methods `GET POST PATCH DELETE`; headers `X-Box-Key`, `X-Creator-Key`, `X-Undo-Token`, `X-Session`, `Content-Type`. The CORS middleware is the outermost layer, so `403`, `409` and `429` reach the page with CORS headers and the page can show the reason. CORS only limits browsers; the keys are what protect the data.
 
 ## The page
 
@@ -70,7 +104,8 @@ The counts live in memory and reset whenever the container restarts (it scales t
 - `?box=<id>#k=<join>` on a new device opens the **about card**: a line about Smilebox, the consent line ("Your smile will be shared with everyone who has this box's link") and "Join the box". The camera starts only after that tap. "Not now" drops back to the local, on-device box. Only a key the server confirms as the owner's skips the card; a link's keys are stored by the role the server gives them. Auto capture stays off in someone else's box until a tap on this visit.
 - Images can't be `<img src>` URLs (they need the key header), so the page fetches each one as a blob, a smile ahead of the loop, and polls the list every 8 seconds while the tab is visible.
 - After a capture in a shared box the guest sees "Remove my smile" counting down from 10. The upload returned a single-use undo token; the page keeps it in memory only, and the server accepts it with the box key for 10 s plus 5 s grace, for that one smile.
-- The owner sees "Manage this box": a grid of every smile with a delete ×, the count against the cap, the cap and when-full settings, "New join link", "Copy owner link" and "Delete this box".
+- The owner sees "Manage this box": a grid of every smile with a delete ×, the count against the cap, the cap and when-full settings, "New join link", "Copy owner link" and "Delete this box", and "People who manage this box" (add a co-manager by email, remove one, "Link to my account"). A co-manager sees the same view without "Delete this box", the owner link or the people list.
+- "Owner sign-in" in the header opens Google or an emailed code; signed in, it lists the account's boxes ("Open" works with no key on the device). A device without the join link shows "Make a join link", which replaces any join link already shared, because the server keeps only its hash.
 - Without a box link the page opens **the shared Smilebox**: box `NtEquRJ9fJYt1MpW`, whose id and join key are in the `DEFAULT_BOX` block in `index.html`, public by design. A new visitor gets the same about card, worded for a public box ("shown to everyone who opens this site"). A device that holds the owner key for it goes straight to the owner view; the config never overwrites a stored owner key. An explicit `?box=` link always wins.
 - `?local=1` (the about card's "Use it on my own (nothing uploaded)", and where leaving a box lands) is the local-only Smilebox it always was: smiles in IndexedDB, nothing uploaded.
 - Rotating the shared Smilebox's join key ("New join link") means pasting the new key into `DEFAULT_BOX` and committing; see [SECURITY.md](../SECURITY.md).

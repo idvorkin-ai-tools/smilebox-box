@@ -22,10 +22,13 @@ The bare site (https://idvorkin-ai-tools.github.io/smilebox-box/, no `?box=`) op
 | Join keys       | Anyone holding one sees every face in that box and can add photos to it (the shared Smilebox's join key is public on purpose) |
 | Owner keys      | Delete any smile or the whole box, change the cap, replace the join link                             |
 | Creator key     | Make new boxes, which is what stops strangers using this as free photo storage                       |
+| Smilebox sessions | A signed-in owner's or co-manager's session: whatever their account may do on the boxes it manages |
+| Manager emails  | Who owns or co-manages a box (stored in that box's `meta.json`, shown only to its owners)           |
 
 ## Actors
 
-- **Igor**: holds the creator key and the owner keys of the boxes he makes.
+- **Igor**: holds the creator key and the owner keys of the boxes he makes; his account (the email in Modal Secret `smilebox-auth`) may make boxes.
+- **Co-managers**: people an owner added by email. They sign in with Google or an emailed code and help moderate.
 - **Members**: people Igor shared a join link or QR with, and anyone who opens the bare site (the shared Smilebox). Trusted to see the box, not to moderate it.
 - **Someone who got a join link second-hand**: a forwarded link or a photographed QR. Indistinguishable from a member; the answer is the owner's "New join link".
 - **Strangers on the internet**: hold no key to any box except the shared Smilebox, whose join key is public (see above). For that box they are members.
@@ -33,17 +36,18 @@ The bare site (https://idvorkin-ai-tools.github.io/smilebox-box/, no `?box=`) op
 
 ## What each key can do
 
-|                         | none | join key | owner key | creator key |
-| ----------------------- | ---- | -------- | --------- | ----------- |
-| make a box              |      |          |           | yes         |
-| list and view smiles    |      | yes      | yes       |             |
-| add a smile             |      | yes      | yes       |             |
-| delete a smile          |      |          | yes       |             |
-| change cap / when full  |      |          | yes       |             |
-| new join link           |      |          | yes       |             |
-| delete the box          |      |          | yes       |             |
+|                         | none | join key | co-manager account | owner key or owner account | creator key or creator account |
+| ----------------------- | ---- | -------- | ------------------ | -------------------------- | ------------------------------ |
+| make a box              |      |          |                    |                            | yes                            |
+| list and view smiles    |      | yes      | yes                | yes                        |                                |
+| add a smile             |      | yes      | yes                | yes                        |                                |
+| delete a smile          |      |          | yes                | yes                        |                                |
+| change cap / when full  |      |          | yes                | yes                        |                                |
+| new join link           |      |          | yes                | yes                        |                                |
+| delete the box          |      |          |                    | yes                        |                                |
+| add/remove co-managers and owners |  |      |                    | yes                        |                                |
 
-The creator key does not open existing boxes.
+The creator key and the creator account do not open existing boxes; a box made by the creator account is owned by it. A request's role is the best of what its box key and its session open; wrong key, wrong account and too low a role all answer the same 403.
 
 ## How keys are made, stored and compared
 
@@ -56,6 +60,18 @@ The creator key does not open existing boxes.
 - A link's keys are trusted only as far as the server vouches for them: a key is stored as an owner key only if the server answers `role: owner` for it, a link can't replace a stored key unless the new one works, and a link can't replace the creator key without a confirmation.
 - Every script the page runs is served from this repo: MediaPipe Tasks Vision 1.2.3 (from the npm tarball, checked against the registry's sha512), qrcode-generator 1.4.4 (checked against cdnjs's SRI hash), and the Umami Cloud tracker (`vendor/umami.js`, fetched from https://cloud.umami.is/script.js on 2026-12-02, sha256 `417a0b92f86899cb94acadcfabc431f1dbff2cb8d2b131f029580e3fd26713dd`) are vendored under `vendor/`. The page still loads the Fredoka font CSS from Google Fonts, the face model file from `storage.googleapis.com`, and the sample images from GitHub; none of those run code.
 - Usage counts: anonymous, cookieless usage counts via [Umami](https://umami.is) 3.5.0, self-hosted: the Umami server runs on Igor's own Modal account (`analytics/umami_modal.py`, `https://idvorkin--smilebox-umami.us-east.modal.run`) and keeps its data in Igor's Neon Postgres (database `umami`). No third-party analytics service is involved. It counts page views and four events: `join`, `smile`, `undo` and `box_created`, each tagged at most with the kind of box (`shared` or `private`). The on-device box (`?local=1`) sends no `smile` event, so "nothing uploaded" holds for its smiles; opening it still counts a page view of the bare path. No faces, keys or box ids are sent: the script drops the query string and fragment, and the page's `smileboxUmamiBeforeSend` hook rewrites every payload to the bare page path and the referring site's origin and drops any other event or property. It honours Do Not Track. Who sees what: the Modal container that receives `/api/send` sees each visitor's IP address and user agent, as any web host would; Umami uses the IP only in memory, to look up country/region/city and to hash an anonymous session id with a rotating salt, and does not store it. Neon stores the derived rows (path, referrer origin, browser, OS, device, screen size, language, coarse location, event names and box kinds). Only Igor can log in to the dashboard; the admin login lives outside the repo. The website ID in `index.html` is public by design, so anyone can post made-up counts; treat the numbers as indicative. Keep `UMAMI_SCRIPT` on the vendored copy: a script served by the Umami host is code this repo doesn't pin.
+
+## Sign-in (owners and co-managers)
+
+- **Guests never sign in.** Joining is still a link or QR code and nothing else.
+- **No passwords.** Google, or a code emailed to the address. Email-and-password sign-up is off on the Neon branch (`neon neon-auth config email-password update --enabled false`), because with it anyone could register a co-manager's address unverified, and a password set before the real person verified could keep working afterwards.
+- **The page never talks to Neon.** Safari drops Neon's third-party session cookie, so `server.py` (via `neon_auth.py`) makes every Neon Auth call server-to-server from the API's own origin, which is the branch's only trusted domain. Neon's cookies exist on the server only for one sign-in, and the server signs out of the Neon session as soon as it has the JWT.
+- **The JWT is checked before anything is trusted:** fetched from Neon's `get-session`, verified against the branch's JWKS (`<auth URL>/.well-known/jwks.json`, a fixed URL in `server.py`; keys refetched at most every 5 minutes for an unknown `kid`), `alg` EdDSA only, issuer and audience the auth URL's origin, `exp` checked, `emailVerified` must be `true`, `banned` must not be. The identity is the lowercased email.
+- **Smilebox sessions:** 32 random bytes from `secrets.token_urlsafe`, stored only as a SHA-256 hash in `auth/sessions.json` on the Volume, 30 days, sent as `X-Session` (a header, never a URL the server logs). Sign-out deletes the hash. The page keeps the session in localStorage next to the box keys.
+- **Google's way back:** the redirect after Google goes only to a page on the CORS origins (checked when the sign-in starts) and carries the session in the URL fragment, with `Referrer-Policy: no-referrer` and `Cache-Control: no-store`. The page accepts it only with the nonce it stored in sessionStorage when it started, so a crafted link can't sign someone into another person's account. The pending sign-in is single use and lasts 10 minutes.
+- **Codes can't be used to spam:** at most 3 codes per address per 15 minutes and 20 sign-in calls per IP an hour, on top of Neon's own limits. Codes are checked by Neon, which limits wrong guesses.
+- **Co-managers** can delete smiles, change the cap and make a new join link; they can't delete the box, see the owner link, or change who manages it. Removing one takes effect on their next request. At most 20 people manage one box.
+- **Old owner links keep working**, and the creator key stays as the break-glass way to make boxes.
 
 ## Consent
 
@@ -78,10 +94,14 @@ The creator key does not open existing boxes.
 
 ## What the operator can see
 
-Anyone with access to the Modal workspace can read the Volume, which means every smile in every box. They can also see request logs (method, path, status, timing), which contain box ids and smile ids but never keys. Modal itself, as the host, can see the same.
+Anyone with access to the Modal workspace can read the Volume, which means every smile in every box, and the emails of each box's owners and co-managers. They can also see request logs (method, path, status, timing), which contain box ids and smile ids but never keys or sessions. Modal itself, as the host, can see the same. Anyone with access to the Neon project sees the sign-in accounts (emails, names, Google profile pictures) and their sign-in history; the server relays each sign-in code, so it sees codes in transit.
 
 ## Known gaps
 
+- **Sign-in shares the origin's weakness.** A script on another idvorkin-ai-tools Pages site can read the stored Smilebox session just as it can read the box keys (see the next item).
+- **Google's one-time verifier is in a URL.** Neon sends the browser to `/auth/google/callback?p=…&neon_auth_session_verifier=…`, so that query string reaches Modal's request logs. It is single use, expires in minutes and is useless without the challenge cookie the server holds, but it breaks the "nothing secret in URLs" rule.
+- **Sign-in is per container.** Google sign-ins in flight live in memory; a restart or deploy mid-sign-in means "try again".
+- **A device without the join link can only replace it.** Join keys are stored as hashes, so a co-manager (or an owner signed in on a new phone) who wants a QR code must make a new join link, which stops every join link already shared.
 - **The site shares its origin with every idvorkin-ai-tools Pages site.** `https://idvorkin-ai-tools.github.io` is one origin, so a script on any other Pages site of that org can read Smilebox's localStorage (the stored keys, including the creator key) and can call the API cross-origin. The fix is a custom domain for this site (or serving the page from the Modal app); until then, keep the org's other Pages sites free of unpinned third-party scripts.
 - **The creator key stays in localStorage** so Igor unlocks a phone once. Storing it per session would be safer and more tedious.
 - **Anyone with the join link is a member.** A forwarded link or a photo of the QR works for whoever has it. Mitigation: the owner's "New join link", and keeping boxes small and short-lived.
