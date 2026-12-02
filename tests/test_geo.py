@@ -99,7 +99,7 @@ def test_no_country_means_no_flag(tmp_path: Path, clock: Clock, countries: geo.C
 def test_no_db_still_takes_smiles(client: TestClient) -> None:
     box = make_box(client)
     assert add(client, box, box["join_key"]).status_code == 201
-    assert client.get("/health").json() == {"ok": True, "geo": False}
+    assert client.get("/health").json() == {"ok": True, "geo": False, "faces": False}
 
 
 @pytest.mark.parametrize("junk", ["gb", "USA", "1A", "", None])
@@ -138,4 +138,8 @@ def test_dropping_the_oldest_drops_its_country(tmp_path: Path, clock: Clock, cou
 
 
 def test_health_says_whether_flags_are_on(tmp_path: Path, clock: Clock, countries: geo.CountryLookup) -> None:
-    assert geo_client(tmp_path, clock, countries, US_IP).get("/health").json() == {"ok": True, "geo": True}
+    assert geo_client(tmp_path, clock, countries, US_IP).get("/health").json() == {
+        "ok": True,
+        "geo": True,
+        "faces": False,
+    }

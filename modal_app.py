@@ -18,6 +18,8 @@ app = modal.App("smilebox")
 # The offline IP -> country database (DB-IP Country Lite, CC BY 4.0). Must be the file geo.py pins.
 DBIP_LOCAL = Path(__file__).resolve().parent / "vendor" / "dbip-country-lite-2026-12.mmdb.gz"
 DBIP_REMOTE = f"/geo/{DBIP_LOCAL.name}"
+FACES_LOCAL = Path(__file__).resolve().parent / "faces.py"
+FACE_MODELS = "/faces"  # YuNet + SFace from opencv_zoo, fetched at build time; faces.py pins their hashes
 volume = modal.Volume.from_name("smilebox-data", create_if_missing=True)
 image = (
     modal.Image.debian_slim(python_version="3.12")
@@ -31,9 +33,18 @@ image = (
         "cryptography==50.0.2",
         # Reads the DB-IP country file. Pinned to uv.lock.
         "maxminddb==3.3.0",
+        # Face grouping (YuNet + SFace) on CPU. Pinned to uv.lock. OpenCV parses only images the
+        # server has already re-encoded with Pillow.
+        "opencv-python-headless==5.1.0.95",
+        "numpy==2.5.5",
     )
+    # Download the pinned model files; `python faces.py <dir>` refuses any whose sha256 is wrong, so
+    # a changed file fails the build. faces.py is copied in for this one step (it imports only the
+    # stdlib at the top) and added again below as the module the server imports.
+    .add_local_file(FACES_LOCAL, "/build/faces.py", copy=True)
+    .run_commands(f"python /build/faces.py {FACE_MODELS}")
     .add_local_file(DBIP_LOCAL, DBIP_REMOTE)
-    .add_local_python_source("server", "neon_auth", "geo")
+    .add_local_python_source("server", "neon_auth", "geo", "faces")
 )
 DATA = "/data"
 
@@ -57,6 +68,7 @@ DATA = "/data"
 def web() -> "FastAPI":
     import os
 
+    from faces import load_faces
     from geo import load_countries
     from neon_auth import NeonAuth
     from server import API_URL, NEON_AUTH_URL, PERMANENT_BOXES, create_app, creator_emails_from_env
@@ -71,6 +83,7 @@ def web() -> "FastAPI":
         creator_emails=creator_emails_from_env(),
         country_of=load_countries(Path(DBIP_REMOTE)),
         guest_salt=os.environ["SMILEBOX_GUEST_SALT"],
+        face_of=load_faces(Path(FACE_MODELS)),
     )
 
 

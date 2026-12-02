@@ -23,7 +23,7 @@ const check = (ok, msg) => {
 }
 
 const SEED = {
-  'smilebox.boxes': JSON.stringify({ [BOX]: { join: PUBLIC_JOIN, owner: OWNER, joined: true, consent: 2 } }),
+  'smilebox.boxes': JSON.stringify({ [BOX]: { join: PUBLIC_JOIN, owner: OWNER, joined: true, consent: 3 } }),
   'smilebox.creator': JSON.stringify(CREATOR),
   'smilebox.account': JSON.stringify({ session: SESSION, email: EMAIL, creator: true }),
 }

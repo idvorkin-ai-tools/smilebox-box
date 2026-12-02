@@ -3,8 +3,9 @@
 Layout on disk (the Modal Volume in production, a tmp dir in tests):
 
     <root>/boxes/<box_id>/meta.json     hashes of the two secrets, timestamps, settings, managers,
-                                        and per smile its country code (never an IP address) and,
-                                        if taken signed in, its guest tag (an HMAC, never the email)
+                                        and per smile its country code (never an IP address), if
+                                        taken signed in its guest tag (an HMAC, never the email), and
+                                        its face embedding and anonymous person id (faces.py)
     <root>/boxes/<box_id>/<smile_id>.jpg
     <root>/auth/sessions.json           signed-in Smilebox sessions (hashes only) -> email
 
@@ -32,7 +33,7 @@ import urllib.parse
 from collections import defaultdict, deque
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -40,6 +41,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from PIL import Image
 
+import faces
 from neon_auth import AuthError, Identity, SignIn, normal_email
 
 MAX_BYTES = 200 * 1024
@@ -61,6 +63,7 @@ SWEEP_EVERY = 6 * 3600
 # Igor, Cockpit ask igor2-88g.1970 (2026-12-02): "Never expire it".
 PERMANENT_BOXES = frozenset({"NtEquRJ9fJYt1MpW"})
 ACTIVITY_WRITE_EVERY = 3600  # bump last_activity on reads at most hourly, so reads rarely write
+BACKFILL_BATCH = 40  # smiles embedded per backfill call: well inside the 60 s request timeout
 
 # The Smilebox site (GitHub Pages), idvork.in, and any localhost port for local previews.
 ALLOWED_ORIGINS = r"https://idvorkin-ai-tools\.github\.io|https://idvork\.in|http://localhost(:\d+)?"
@@ -201,6 +204,7 @@ def create_app(
     return_pages: frozenset[str] = frozenset({SITE_URL}),
     country_of: Callable[[str], str | None] | None = None,
     guest_salt: str = "",
+    face_of: Callable[[bytes], list[float] | None] | None = None,
 ) -> FastAPI:
     # Boxes are made by a signed-in creator account (Igor) or, as break-glass, the creator secret.
     # No secret and no creator emails configured = nobody can.
@@ -415,7 +419,7 @@ def create_app(
     def health() -> dict[str, bool]:
         if clock() - last_sweep[0] > SWEEP_EVERY:
             sweep()
-        return {"ok": True, "geo": country_of is not None}
+        return {"ok": True, "geo": country_of is not None, "faces": face_of is not None}
 
     @app.post("/boxes", status_code=201)
     def create_box(request: Request) -> dict[str, Any]:
@@ -460,11 +464,15 @@ def create_app(
             meta, role = authorize(request, box_id, need="member", action="read")
             touch(box_id, meta)
             ids = smile_ids(box_id)
+        entries = meta.get("smiles", {})
+        manager = RANK[role] >= RANK["manager"]
         return {
             "role": role,
             # Only an owner sees who else manages the box (their emails).
             **({"managers": managers_list(meta)} if role == "owner" else {}),
-            "smiles": [smile_info(meta, i) for i in ids],
+            # Interleaved so neighbours are different people; managers also see each smile's
+            # anonymous person id, for the owner grid's grouping. Never the embedding.
+            "smiles": [smile_info(meta, i, person=manager) for i in faces.interleave(ids, entries)],
             **settings(meta),
             "expires": None
             if box_id in permanent_boxes
@@ -485,7 +493,31 @@ def create_app(
         await run_in_threadpool(check)
         data = await read_capped(request, MAX_BYTES)
         jpeg = await run_in_threadpool(clean_jpeg, data)
-        return await run_in_threadpool(store_smile, request, box_id, jpeg)
+        face = await run_in_threadpool(embed, jpeg)
+        return await run_in_threadpool(store_smile, request, box_id, jpeg, face)
+
+    def embed(jpeg: bytes) -> list[float] | Literal[False] | None:
+        """The smile's face embedding, None for "looked, no face", or False for "not looked at"
+        (grouping off, or the models failed): left for a backfill. Never fails an upload."""
+        if face_of is None:
+            return False
+        try:
+            return face_of(jpeg)
+        except Exception as e:
+            print(f"smilebox: face embedding failed: {type(e).__name__}")
+            return False
+
+    def note_face(entries: dict[str, dict[str, Any]], smile_id: str, face: list[float] | None) -> None:
+        """Record what embed() found for a smile in meta["smiles"]: the embedding and its person, or
+        that it has no face. Call under the lock, before the caller writes meta."""
+        entry = entries.setdefault(smile_id, {})
+        if face is None:
+            entry["face"] = None
+            entry.pop("person", None)
+            return
+        others = {i: e for i, e in entries.items() if i != smile_id}
+        entry["face"] = faces.encode(face)
+        entry["person"] = faces.assign_person(others, face)
 
     def country(request: Request) -> str | None:
         """The uploader's country, looked up offline from the client IP. Only the code is kept."""
@@ -494,15 +526,22 @@ def create_app(
         code = country_of(client_ip(request))
         return code if isinstance(code, str) and COUNTRY_RE.match(code) else None
 
-    def smile_info(meta: dict, smile_id: str) -> dict[str, Any]:
-        """What members see about a smile: its id, when, and its country if known."""
+    def smile_info(meta: dict, smile_id: str, person: bool = False) -> dict[str, Any]:
+        """What members see about a smile: its id, when, and its country if known. A whitelist:
+        never the guest tag or the face embedding. With person=True (managers only) also its
+        anonymous person id, if it has one."""
         info: dict[str, Any] = {"id": smile_id, "created": int(smile_id[:13]) / 1000}
-        code = meta.get("smiles", {}).get(smile_id, {}).get("country")
+        entry = meta.get("smiles", {}).get(smile_id, {})
+        code = entry.get("country")
         if code:
             info["country"] = code
+        if person and isinstance(entry.get("person"), str):
+            info["person"] = entry["person"]
         return info
 
-    def store_smile(request: Request, box_id: str, jpeg: bytes) -> dict[str, Any]:
+    def store_smile(
+        request: Request, box_id: str, jpeg: bytes, face: list[float] | Literal[False] | None = False
+    ) -> dict[str, Any]:
         code = country(request)
         email = session_email(request)  # signed in: the smile goes in their "My smiles"
         with lock:
@@ -531,6 +570,8 @@ def create_app(
                 entry["guest"] = guest_tag(box_id, email)
             if entry:
                 meta.setdefault("smiles", {})[smile_id] = entry
+            if face is not False:
+                note_face(meta.setdefault("smiles", {}), smile_id, face)
             touch(box_id, meta, force=True)  # writes meta.json, with the smile's entry
             on_write()
         return {
@@ -542,7 +583,9 @@ def create_app(
         }
 
     def remove_smile(box_id: str, meta: dict, smile_id: str) -> None:
-        """Delete a smile, its undo token and its entry in meta (the caller writes meta)."""
+        """Delete a smile, its undo token and its entry in meta (the caller writes meta). The entry
+        holds its country, guest tag and face embedding, so they all go with it, and its person's
+        centroid (computed from the embeddings left) no longer counts it."""
         (box_dir(box_id) / f"{smile_id}.jpg").unlink(missing_ok=True)
         (box_dir(box_id) / f"{smile_id}.undo").unlink(missing_ok=True)
         meta.get("smiles", {}).pop(smile_id, None)
@@ -638,6 +681,44 @@ def create_app(
             authorize(request, box_id, need="owner", action="write")
             delete_box_files(box_id)
         return {"deleted": box_id}
+
+    @app.post("/boxes/{box_id}/faces/backfill")
+    def backfill_faces(box_id: str, request: Request) -> dict[str, int]:
+        """Owner only: group smiles that were never looked at for a face (taken before grouping, or
+        while the models were off). Oldest first, at most BACKFILL_BATCH a call; call again until
+        `remaining` is 0. Answers counts only."""
+        if face_of is None:
+            raise HTTPException(503, "face grouping isn't set up on this server")
+        with lock:
+            meta, _ = authorize(request, box_id, need="owner", action="write")
+            entries = meta.get("smiles", {})
+            todo = [i for i in reversed(smile_ids(box_id)) if "face" not in entries.get(i, {})]
+            batch = {}
+            for i in todo[:BACKFILL_BATCH]:
+                try:
+                    batch[i] = (box_dir(box_id) / f"{i}.jpg").read_bytes()
+                except FileNotFoundError:
+                    continue
+        # Embed outside the lock, so uploads and the slideshow carry on meanwhile.
+        found = {i: embed(jpeg) for i, jpeg in batch.items()}
+        with lock:
+            # Again, uncounted: the box may have gone, or the owner been removed, meanwhile.
+            meta, _ = authorize(request, box_id, need="owner", action=None)
+            entries = meta.setdefault("smiles", {})
+            present = set(smile_ids(box_id))
+            done = failed = 0
+            for i, face in found.items():  # oldest first, so p1 is whoever smiled first
+                if i not in present or "face" in entries.get(i, {}):
+                    continue  # deleted, or grouped by someone else meanwhile
+                if face is False:
+                    failed += 1
+                    continue
+                note_face(entries, i, face)
+                done += 1
+            write_meta(box_id, meta)  # no last_activity bump: housekeeping isn't activity
+            on_write()
+            remaining = sum(1 for i in present if "face" not in entries.get(i, {}))
+        return {"grouped": done, "failed": failed, "remaining": remaining}
 
     # ---- who manages a box ----
 
@@ -942,4 +1023,5 @@ def app_from_env() -> FastAPI:
         creator_emails=creator_emails_from_env(),
         country_of=load_countries(),
         guest_salt=os.environ.get("SMILEBOX_GUEST_SALT", ""),
+        face_of=faces.load_faces(),
     )

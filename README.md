@@ -1,6 +1,6 @@
 # smilebox-box
 
-Shared storage for [Smilebox](https://idvork.in/smilebox): a box that captures smiles. Igor makes a box, shows its QR code, and everyone who scans it can see the smiles inside and add their own. The box's owner can delete any smile, cap the box's size, replace the join link and delete the box. Owners can sign in (Google or an emailed code) to manage their boxes from any phone, and add co-managers by email. Guests may sign in too, never needing to: smiles they take signed in show up under "My smiles", where they can remove them from any phone at any time. Each smile shows a flag for the country it was taken in (an offline IP lookup on the server; the IP isn't kept).
+Shared storage for [Smilebox](https://idvork.in/smilebox): a box that captures smiles. Igor makes a box, shows its QR code, and everyone who scans it can see the smiles inside and add their own. The box's owner can delete any smile, cap the box's size, replace the join link and delete the box. Owners can sign in (Google or an emailed code) to manage their boxes from any phone, and add co-managers by email. Guests may sign in too, never needing to: smiles they take signed in show up under "My smiles", where they can remove them from any phone at any time. Each smile shows a flag for the country it was taken in (an offline IP lookup on the server; the IP isn't kept). The server groups a box's smiles by face (OpenCV YuNet + SFace, on its own CPU) so the slideshow alternates people; it never names anyone, and the embeddings never leave the server.
 
 **Open it: https://idvorkin-ai-tools.github.io/smilebox-box/** opens the shared Smilebox, a public box anyone can look in and add a smile to (after a "Join the box" card). `?local=1` is the on-device version that uploads nothing. The story behind it: [idvork.in/smilebox](https://idvork.in/smilebox).
 
@@ -30,12 +30,15 @@ This repo holds both halves: the page (`index.html`, served by GitHub Pages) and
 | `index.html`           | The whole app: camera and smile detection (MediaPipe, on the phone), the loop, local and shared boxes, about card, QR, owner view |
 | `server.py`            | The whole API: storage, keys, sessions, co-managers, limits, CORS. No Modal import. |
 | `neon_auth.py`         | Sign-in relayed to Neon Auth (email code, Google) and JWT verification against Neon's JWKS |
+| `faces.py`             | Face grouping: YuNet finds the face, SFace embeds it (both pinned by sha256, fetched at image build), anonymous per-box person ids, and the interleaved order |
 | `geo.py`               | IP address to country, offline, from the pinned DB-IP Country Lite file (`vendor/dbip-country-lite-2026-12.mmdb.gz`, CC BY 4.0) |
 | `modal_app.py`         | Deploys `server.py` on one Modal container with a Volume, plus a daily expiry job |
 | `tests/test_server.py` | API tests against a FastAPI `TestClient` and a temp directory                     |
 | `tests/test_types.py`  | Runs `ty check` over the repo, so the test run fails on a type error             |
 | `tests/e2e_browser.cjs` | Two-phone browser test of the live server through the Smilebox page (Playwright, fake camera) |
 | `tests/test_geo.py`    | The country lookup, the pinned file's hashes, and that only the ISO code (never the IP) is stored |
+| `tests/test_faces.py`  | Grouping with fixed fake embeddings, centroids recomputed on delete, the interleave order, every way a smile goes taking its embedding, no embedding in any response, the owner-only backfill, and the real models on generated sample faces (`tests/faces/`, skipped until `uv run python faces.py` has downloaded them) |
+| `tests/faces_browser.cjs` | The loop and owner grid in the server's interleaved order, "Group by person" for managers only, the about card's grouping line and consent version 3 (Playwright, API stubbed) |
 | `tests/test_guests.py` | Guest tags (per-box HMAC, never the email or returned), My smiles across boxes, the same 404 for anything not yours, no box powers for guests, the co-manager who is a guest elsewhere |
 | `tests/guests_browser.cjs` | Guest sign-in in the page: the about card's optional link, a signed-in capture landing in My smiles with its flag, removing from there with no box key, an older server, signing out (Playwright, API stubbed) |
 | `tests/flags_browser.cjs` | Flags on the looping smile and the owner's tiles, none for a smile without a country, a bad code never rendered (Playwright, API stubbed) |
@@ -51,6 +54,7 @@ This repo holds both halves: the page (`index.html`, served by GitHub Pages) and
 ## Run the tests
 
 ```bash
+uv run python faces.py   # once: downloads the two face models (~39 MB) to ~/.cache/smilebox-faces, checking their hashes
 uv run pytest
 ```
 
@@ -70,6 +74,14 @@ MODAL_IMAGE_BUILDER_VERSION=2025.06 uvx modal deploy modal_app.py
 Sign-in uses Neon Auth on the Neon project's `production` branch (`NEON_AUTH_URL` in `server.py`). The branch must list the API (`https://idvorkin--smilebox.us-east.modal.run`) as a trusted domain and have email-and-password sign-up off; see [docs/design.md](docs/design.md#signing-in-owners-co-managers-and-optionally-guests).
 
 The server won't start without `SMILEBOX_GUEST_SALT` (at least 32 characters), so create the secret before the first deploy that needs it. Order for this change: **page first** (push to `main`; it copes with the old server: no `country`, a 404 on `/me/smiles`), so devices see the about card's flag wording before any country is stored; then create `smilebox-guest`; then deploy the server.
+
+**Face grouping (this change).** Order: **page first** (push to `main`: it bumps the about card to consent version 3, and copes with an older server, which sends no person ids), then deploy the server (the image build downloads the two models and fails on a wrong hash), check `/health` answers `"faces": true`, then group the smiles already in a box with the owner-only backfill. For the shared Smilebox, on Igor's dev box (the owner key never reaches the command line or the screen):
+
+```bash
+grep 'box=NtEquRJ9fJYt1MpW#' ~/.config/smilebox/owner-links | sed -nE 's/.*[#&]owner=([A-Za-z0-9_-]+).*/X-Box-Key: \1/p' | head -1 | curl -s -X POST -H @- https://idvorkin--smilebox.us-east.modal.run/boxes/NtEquRJ9fJYt1MpW/faces/backfill
+```
+
+It answers `{"grouped": N, "failed": F, "remaining": R}`; run it again while `remaining` is above 0 and `grouped` was above 0 (40 smiles a call).
 
 After a deploy, `curl https://idvorkin--smilebox.us-east.modal.run/health` should answer `"geo": true` (the DB-IP file loaded and matched its pinned hash); then one upload from a phone should show its flag. To update the DB-IP file, follow the steps at the top of `geo.py`.
 
@@ -94,7 +106,7 @@ Every box call sends its key in the `X-Box-Key` header: the join key (view and a
 | Method and path                      | Who                            | Does                                                                                     |
 | ------------------------------------ | ------------------------------ | ---------------------------------------------------------------------------------------- |
 | `POST /boxes`                        | creator (`X-Creator-Key`, or a creator account's `X-Session`) | Makes a box; returns `box_id`, `join_key`, `owner_key`. Made by the account, it is also owned by it |
-| `GET /boxes/{id}/smiles`             | member, manager or owner       | Lists smiles (newest first: `id`, `created`, and `country` when known), your role (`member`, `manager`, `owner`), the cap and when the box expires; owners also get `managers` |
+| `GET /boxes/{id}/smiles`             | member, manager or owner       | Lists smiles (`id`, `created`, `country` when known; managers also get `person`, an anonymous per-box id) in interleaved order: round-robin across people, the largest group first, newest first within each, smiles with no face as one more group. Also your role (`member`, `manager`, `owner`), the cap and when the box expires; owners also get `managers` |
 | `POST /boxes/{id}/smiles`            | member or owner                | Adds a JPEG (body is the image, at most 200 KB); the server notes the uploader's country from their IP (the code only) |
 | `GET /boxes/{id}/smiles/{smile}`     | member or owner                | The image                                                                                |
 | `DELETE /boxes/{id}/smiles/{smile}`  | owner or manager               | Deletes one smile                                                                        |
@@ -102,6 +114,7 @@ Every box call sends its key in the `X-Box-Key` header: the join key (view and a
 | `PATCH /boxes/{id}`                  | owner or manager               | Sets `max_smiles` (1 to 500, default 100) and `when_full` (`reject` or `drop_oldest`)    |
 | `POST /boxes/{id}/join-key`          | owner or manager               | New join key; the old one stops working                                                  |
 | `DELETE /boxes/{id}`                 | owner                          | Deletes the box and every smile in it                                                    |
+| `POST /boxes/{id}/faces/backfill`    | owner                          | Groups up to 40 smiles never looked at for a face, oldest first; answers `{grouped, failed, remaining}` |
 | `PATCH /boxes/{id}/managers`         | owner                          | `{email, role}`: role `manager` or `owner` adds, `null` removes. Signed in with the owner key, your own email as owner links the box to your account |
 | `POST /auth/code`                    | anyone (rate-limited)          | Emails a sign-in code to `{email}`                                                       |
 | `POST /auth/code/verify`             | anyone (rate-limited)          | `{email, code}` → `{session, email, creator}`                                            |

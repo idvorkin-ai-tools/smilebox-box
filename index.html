@@ -1020,6 +1020,26 @@ main {
   pointer-events: none;
 }
 
+.sb-person {
+  position: absolute;
+  left: 5px;
+  top: 5px;
+  padding: 0 6px;
+  border-radius: 8px;
+  background: rgba(20, 16, 32, 0.7);
+  color: #fff;
+  font-size: 0.75rem;
+  line-height: 1.6;
+  pointer-events: none;
+}
+
+.sb-group-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 8px;
+}
+
 .sb-tile.sb-going {
   opacity: 0.3;
 }
@@ -1278,6 +1298,7 @@ main {
       <div class="sb-about-title" role="heading" aria-level="2">This is a smilebox.</div>
       <p>Igor dreamed it up in 2012: look at the box to see the smiles inside, and smile at it to add yours.</p>
       <p class="sb-consent" id="about-consent">Your smile will be shared with everyone who has this box's link, with a flag for the country you're in.</p>
+      <p class="sb-consent" id="about-faces">Smilebox groups smiles by face so the slideshow mixes people. It never names anyone.</p>
       <button id="join-btn" type="button">Join the box</button>
       <a id="about-skip" href="?local=1">Use it on my own (nothing uploaded)</a>
       <button id="about-signin" type="button">Optional: sign in to remove your smiles later from any phone</button>
@@ -1350,6 +1371,7 @@ main {
       <label>Holds <input id="admin-max" type="number" min="1" max="500" inputmode="numeric"> smiles</label>
       <label>When full, <select id="admin-full"><option value="reject">refuse new smiles</option><option value="drop_oldest">let the oldest go</option></select></label>
     </div>
+    <label id="admin-group-wrap" class="sb-group-toggle" hidden><input id="admin-group" type="checkbox"> Group by person</label>
     <div id="admin-grid"></div>
     <p id="admin-empty">No smiles in this box yet.</p>
     <div class="sb-admin-actions">
@@ -1507,10 +1529,16 @@ function saveJson(key, value) {
   } catch (e) {}
 }
 
+// The owner grid's "Group by person": a per-device preference. Person ids ("p1", "p2", ...) are
+// anonymous, per box, and come only to managers.
+const PERSON_RE = /^p\d{1,4}$/
+let groupByPerson = loadJson('smilebox.groupByPerson', false) === true
+
 const boxKeys = loadJson('smilebox.boxes', {}) // { [boxId]: { join, owner, joined, consent } }
 // Bump when the about card's promise changes, so devices that joined under the old words see the
-// card once more. 2: smiles carry a country flag (2026-12-02).
-const CONSENT_VERSION = 2
+// card once more. 2: smiles carry a country flag (2026-12-02). 3: the server groups smiles by face
+// so the slideshow mixes people (2026-12-02).
+const CONSENT_VERSION = 3
 let creatorKey = loadJson('smilebox.creator', '')
 // Keys a link brought that the server hasn't vouched for yet. Box ids aren't secret, so a link
 // must not overwrite a working key, and a key claiming to be the owner's must not skip the about
@@ -2043,6 +2071,8 @@ async function refreshShared() {
   share.smiles = data.smiles.map(s => {
     const item = old.get(s.id) || { key: `box-${s.id}`, id: s.id, url: null, sample: false }
     item.country = s.country || '' // an older server sends none: no flag
+    // Managers get each smile's anonymous person id ("p1"), for "Group by person"; members never do.
+    item.person = typeof s.person === 'string' && PERSON_RE.test(s.person) ? s.person : ''
     return item
   })
   const kept = new Set(share.smiles.map(s => s.id))
@@ -2448,13 +2478,20 @@ function renderAdmin() {
 
   const grid = document.getElementById('admin-grid')
   const ids = new Set(share.smiles.map(s => s.id))
+  // The server's order mixes people; "Group by person" puts each person's smiles together instead.
+  const people = share.smiles.some(s => s.person)
+  document.getElementById('admin-group-wrap').hidden = !people
+  const grouped = people && groupByPerson
+  document.getElementById('admin-group').checked = grouped
+  const personNo = s => (s.person ? parseInt(s.person.slice(1), 10) : Infinity)
+  const order = grouped ? [...share.smiles].sort((a, b) => personNo(a) - personNo(b)) : share.smiles
   tiles.forEach((tile, id) => {
     if (!ids.has(id)) {
       tile.remove()
       tiles.delete(id)
     }
   })
-  share.smiles.forEach((item, i) => {
+  order.forEach((item, i) => {
     let tile = tiles.get(item.id)
     if (!tile) {
       tile = document.createElement('div')
@@ -2468,10 +2505,15 @@ function renderAdmin() {
       x.textContent = '×'
       x.setAttribute('aria-label', 'Delete this smile')
       x.addEventListener('click', () => deleteSmile(item.id, tile))
-      tile.append(img, flagBadge(item.country), x)
+      const who = document.createElement('span')
+      who.className = 'sb-person'
+      tile.append(img, flagBadge(item.country), who, x)
       tiles.set(item.id, tile)
       smileUrl(item).then(url => (img.src = url), () => {})
     }
+    const who = tile.querySelector('.sb-person')
+    who.textContent = grouped && item.person ? `person ${item.person.slice(1)}` : ''
+    who.hidden = !who.textContent
     if (grid.children[i] !== tile) grid.insertBefore(tile, grid.children[i] || null)
   })
 }
@@ -2508,6 +2550,12 @@ async function updateSettings(change) {
 
 document.getElementById('admin-max').addEventListener('change', e => {
   updateSettings({ max_smiles: parseInt(e.target.value, 10) })
+})
+
+document.getElementById('admin-group').addEventListener('change', e => {
+  groupByPerson = e.target.checked
+  saveJson('smilebox.groupByPerson', groupByPerson || undefined)
+  renderAdmin()
 })
 
 document.getElementById('admin-full').addEventListener('change', e => {
@@ -3142,7 +3190,7 @@ startBox().then(async () => {
 </script>
 </main>
 <footer class="sb-foot">
-  Smiles you capture stay on your phone unless you join a shared box. Faces are found on your phone, not on a server.
+  Smiles you capture stay on your phone unless you join a shared box. Smiles are spotted on your phone; a shared box's server also groups its smiles by face so the slideshow mixes people, and never names anyone.
   <a href="https://github.com/idvorkin-ai-tools/smilebox-box">Source and security notes</a>.
   <br>Country flags: <a href="https://db-ip.com">IP Geolocation by DB-IP</a> (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>), looked up on the server; your IP address isn't kept.
 </footer>

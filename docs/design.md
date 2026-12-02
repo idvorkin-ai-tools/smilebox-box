@@ -64,12 +64,18 @@ One Modal Volume, `smilebox-data`:
 
 ```
 boxes/<box_id>/meta.json          {join_hash, owner_hash, created, last_activity, max_smiles, when_full, managers,
-                                   smiles: {smile_id: {country, guest}}}   only smiles that have something to note
+                                   smiles: {smile_id: {country, guest, face, person}}}   only smiles that have something to note
 boxes/<box_id>/<smile_id>.jpg     smile_id = <13-digit ms timestamp>-<6 hex>, so names sort newest-last
 auth/sessions.json                {sha256(session): {email, created, expires}}
 ```
 
 **Country flags.** At upload the server looks the client IP up in DB-IP Country Lite (`geo.py`; the file ships in the Modal image, so nothing leaves the server) and keeps only the ISO code, in `meta.json` beside the smile id. Keeping it in `meta.json` rather than a file per smile means the list every member polls stays one file read. `remove_smile` drops the entry, so every way a smile goes (owner delete, undo, drop-oldest) takes its country too; deleting or expiring a box removes the whole directory.
+
+**Face grouping.** At upload, after `clean_jpeg`, a worker thread runs `faces.FaceEmbedder` on the re-encoded image: YuNet finds faces, the largest one (at least 24 px a side) is aligned and SFace gives 128 numbers, normalised to unit length. Then, under the storage lock, `faces.assign_person` compares it by cosine similarity with each person already in the box (the sum of their unit embeddings, computed from the smiles still there, never stored) and takes the best match at or above SFace's 0.363, else the next id. The smile's entry gets `face` (base64 float32) and `person`; `face: null` means "looked, no face"; no `face` key means "never looked" (before this change, or the models were off or failed), which is what the backfill picks up. Keeping it in `meta.json` means `remove_smile`'s one `pop` takes the embedding along by every route a smile leaves; at ~0.7 KB a smile, a 100-smile box's `meta.json` is ~70 KB.
+
+The list endpoint returns `faces.interleave(...)`: people round-robin, the largest group first, newest first within a group, smiles without a face (or not looked at) as one more group, so Igor, someone, Igor, someone, Igor instead of three Igors in a row. `smile_ids()` stays newest-first: drop-oldest depends on it. The page plays the list in the order it gets; the owner grid can "Group by person" (a per-device preference), which sorts tiles by person id and labels them "person 1", "person 2". Only managers get person ids.
+
+The models are `opencv_zoo` files pinned by commit and sha256 in `faces.py`; the Modal image runs `python faces.py /faces` at build time, which downloads and checks them, and the server checks them again at start. With them missing, uploads still work and nothing is grouped.
 
 The web function runs with `max_containers=1`: one process owns the Volume, so a single lock serialises writes and the in-memory rate limiter sees every request. The Volume is committed after every write. Ids are checked against strict regexes before they touch a path.
 
@@ -112,6 +118,7 @@ The counts live in memory and reset whenever the container restarts (it scales t
 
 - Scripts are vendored under `vendor/` (MediaPipe Tasks Vision 1.2.3, qrcode-generator 1.4.4), so the page runs no third-party code it doesn't carry itself. That includes the Umami tracker (`vendor/umami.js`), which sends anonymous usage counts with no box ids or keys to Igor's self-hosted Umami on Modal (data on Neon); see [SECURITY.md](../SECURITY.md).
 - `?box=<id>#k=<join>` on a new device opens the **about card**: a line about Smilebox, the consent line ("Your smile will be shared with everyone who has this box's link") and "Join the box". The camera starts only after that tap. "Not now" drops back to the local, on-device box. Only a key the server confirms as the owner's skips the card; a link's keys are stored by the role the server gives them. Auto capture stays off in someone else's box until a tap on this visit.
+- The about card also says "Smilebox groups smiles by face so the slideshow mixes people. It never names anyone." (consent version 3, so devices that joined before see the card once more). The loop and the owner grid use the server's interleaved order.
 - A smile with a country shows its flag (a regional-indicator emoji built from the code, after checking it is two capital letters) under the count on the looping smile and in the corner of each owner tile. The footer credits DB-IP.
 - Images can't be `<img src>` URLs (they need the key header), so the page fetches each one as a blob, a smile ahead of the loop, and polls the list every 8 seconds while the tab is visible.
 - After a capture in a shared box the guest sees "Remove my smile" counting down from 10 (`undo_seconds`) and the line "Added. Others can see it." The upload returned a single-use undo token; the server accepts it with the box key for an hour (`undo_window_seconds`) plus 5 s grace, for that one smile. The page keeps the tokens in the tab's sessionStorage and lists the tab's smiles under "Your smiles this visit", each with "Remove", until they expire. Against a server that doesn't send `undo_window_seconds` the list stays hidden.
