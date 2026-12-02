@@ -108,7 +108,10 @@ def centroids(entries: Mapping[str, Mapping[str, Any]]) -> dict[str, list[float]
         person, face = e.get("person"), e.get("face")
         if not isinstance(person, str) or not isinstance(face, str):
             continue
-        v = _unit(decode(face))
+        try:
+            v = _unit(decode(face))
+        except (ValueError, struct.error):  # a corrupt stored value
+            continue
         acc = sums.setdefault(person, [0.0] * DIMS)
         for i, x in enumerate(v):
             acc[i] += x
@@ -170,6 +173,7 @@ class FaceEmbedder:
         import cv2
 
         self.cv2 = cv2
+        cv2.setNumThreads(2)  # don't take every core from the threads serving the slideshow
         self.detector = cv2.FaceDetectorYN.create(str(model_dir / YUNET.name), "", (320, 320), MIN_SCORE)
         self.recognizer = cv2.FaceRecognizerSF.create(str(model_dir / SFACE.name), "")
         self.lock = threading.Lock()  # cv2 nets aren't safe to call from two threads at once

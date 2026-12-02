@@ -2354,7 +2354,14 @@ document.getElementById('notice-undo').addEventListener('click', removeOffered)
 async function uploadSmile(blob, auto = false) {
   let added
   try {
-    const res = await boxApi(`/boxes/${share.id}/smiles`, { method: 'POST', body: blob, headers: { 'Content-Type': 'image/jpeg' } })
+    // Which about-card words this device agreed to: the server groups a smile by face only at 3+.
+    // Owners and co-managers run their own box, so their device counts as agreeing.
+    const consent = manages() ? CONSENT_VERSION : (boxKeys[share.id] || {}).consent || 1
+    const res = await boxApi(`/boxes/${share.id}/smiles`, {
+      method: 'POST',
+      body: blob,
+      headers: { 'Content-Type': 'image/jpeg', 'X-Consent': String(consent) },
+    })
     added = await res.json()
   } catch (e) {
     // The server's message names the cap as it is now; ours could be a poll behind.

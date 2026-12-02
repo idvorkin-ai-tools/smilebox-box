@@ -81,7 +81,7 @@ The server won't start without `SMILEBOX_GUEST_SALT` (at least 32 characters), s
 grep 'box=NtEquRJ9fJYt1MpW#' ~/.config/smilebox/owner-links | sed -nE 's/.*[#&]owner=([A-Za-z0-9_-]+).*/X-Box-Key: \1/p' | head -1 | curl -s -X POST -H @- https://idvorkin--smilebox.us-east.modal.run/boxes/NtEquRJ9fJYt1MpW/faces/backfill
 ```
 
-It answers `{"grouped": N, "failed": F, "remaining": R}`; run it again while `remaining` is above 0 and `grouped` was above 0 (40 smiles a call).
+It answers `{"grouped": N, "failed": F, "remaining": R}`; run it again while `remaining` is above 0 (40 smiles a call; a smile that fails 3 times is given up). Smiles uploaded without the page's `X-Consent: 3` (tabs opened before the page update) are never grouped.
 
 After a deploy, `curl https://idvorkin--smilebox.us-east.modal.run/health` should answer `"geo": true` (the DB-IP file loaded and matched its pinned hash); then one upload from a phone should show its flag. To update the DB-IP file, follow the steps at the top of `geo.py`.
 
@@ -107,7 +107,7 @@ Every box call sends its key in the `X-Box-Key` header: the join key (view and a
 | ------------------------------------ | ------------------------------ | ---------------------------------------------------------------------------------------- |
 | `POST /boxes`                        | creator (`X-Creator-Key`, or a creator account's `X-Session`) | Makes a box; returns `box_id`, `join_key`, `owner_key`. Made by the account, it is also owned by it |
 | `GET /boxes/{id}/smiles`             | member, manager or owner       | Lists smiles (`id`, `created`, `country` when known; managers also get `person`, an anonymous per-box id) in interleaved order: round-robin across people, the largest group first, newest first within each, smiles with no face as one more group. Also your role (`member`, `manager`, `owner`), the cap and when the box expires; owners also get `managers` |
-| `POST /boxes/{id}/smiles`            | member or owner                | Adds a JPEG (body is the image, at most 200 KB); the server notes the uploader's country from their IP (the code only) |
+| `POST /boxes/{id}/smiles`            | member or owner                | Adds a JPEG (body is the image, at most 200 KB); the server notes the uploader's country from their IP (the code only) and, with `X-Consent: 3`, groups it by face |
 | `GET /boxes/{id}/smiles/{smile}`     | member or owner                | The image                                                                                |
 | `DELETE /boxes/{id}/smiles/{smile}`  | owner or manager               | Deletes one smile                                                                        |
 | `DELETE /boxes/{id}/smiles/{smile}/undo` | the uploader (box key + `X-Undo-Token`) | "Remove my smile": within an hour of the upload, with the single-use token the upload returned |

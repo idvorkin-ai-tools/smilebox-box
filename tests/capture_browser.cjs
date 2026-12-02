@@ -28,7 +28,7 @@ function stubServer({ undoSeconds = 10, undoWindow = 3600 } = {}) {
     const req = route.request()
     const url = new URL(req.url())
     const h = req.headers()
-    calls.push({ method: req.method(), path: url.pathname, token: h['x-undo-token'] || '' })
+    calls.push({ method: req.method(), path: url.pathname, token: h['x-undo-token'] || '', consent: h['x-consent'] || '' })
     const cors = { 'Access-Control-Allow-Origin': '*' }
     const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', headers: cors, body: JSON.stringify(body) })
     if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { ...cors, 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': '*' } })
@@ -125,6 +125,7 @@ async function joinShared(browser, server) {
     await autoSmile(page)
     await page.waitForSelector('#auto-notice:not([hidden])')
     check(server.posts() === 1, 'first auto capture: one smile uploaded')
+    check(server.calls.find(c => c.method === 'POST').consent === '3', 'upload: says this device agreed to the face-grouping wording (X-Consent: 3)')
     check((await page.textContent('#auto-notice-text')).includes("Everyone with the box's link can see it"), 'notice: says who can see it')
     check(/^Remove my smile \(\d+\)$/.test(await page.textContent('#notice-undo')), 'notice: "Remove my smile (N)" with a countdown')
     check(await page.isHidden('#undo-row'), 'notice: the top undo button steps aside for it')

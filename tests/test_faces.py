@@ -28,6 +28,8 @@ from tests.test_server import CREATOR, ORIGIN, Clock, jpeg, k, make_box
 SALT = "test-guest-salt-" + "x" * 32
 GUEST = "guest@example.com"
 FIXTURES = Path(__file__).parent / "faces"
+# The page sends the about-card version the device agreed to; 3 is the one that mentions grouping.
+H = {"Origin": ORIGIN, "X-Consent": "3"}
 
 
 def unit(v: list[float]) -> list[float]:
@@ -95,7 +97,7 @@ def fc(tmp_path: Path, clock: Clock, fake: FakeSignIn, fake_faces: FakeFaces) ->
         guest_salt=SALT,
         face_of=fake_faces,
     )
-    return TestClient(app, headers={"Origin": ORIGIN})
+    return TestClient(app, headers=H)
 
 
 def upload(c: TestClient, box: dict[str, Any], data: bytes, headers: dict[str, str] | None = None) -> dict[str, Any]:
@@ -241,7 +243,7 @@ def test_no_face_and_a_failed_model_never_fail_an_upload(fc: TestClient, clock: 
 
 
 def test_grouping_off_stores_nothing(tmp_path: Path, clock: Clock) -> None:
-    c = TestClient(server.create_app(tmp_path, clock=clock, creator_secret=CREATOR), headers={"Origin": ORIGIN})
+    c = TestClient(server.create_app(tmp_path, clock=clock, creator_secret=CREATOR), headers=H)
     box = make_box(c)
     upload(c, box, face_jpeg(64))
     assert "smiles" not in meta_of(tmp_path, box)
@@ -393,7 +395,7 @@ def test_backfill_is_owner_only(fc: TestClient, clock: Clock) -> None:
 
 
 def test_backfill_without_models_is_503(tmp_path: Path, clock: Clock) -> None:
-    c = TestClient(server.create_app(tmp_path, clock=clock, creator_secret=CREATOR), headers={"Origin": ORIGIN})
+    c = TestClient(server.create_app(tmp_path, clock=clock, creator_secret=CREATOR), headers=H)
     box = make_box(c)
     assert c.post(f"/boxes/{box['box_id']}/faces/backfill", headers=k(box["owner_key"])).status_code == 503
 
@@ -402,16 +404,14 @@ def test_backfill_groups_old_smiles_oldest_first_in_batches(
     tmp_path: Path, clock: Clock, fake: FakeSignIn, fake_faces: FakeFaces, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Smiles taken before grouping: the server had no embedder.
-    before = TestClient(server.create_app(tmp_path, clock=clock, creator_secret=CREATOR), headers={"Origin": ORIGIN})
+    before = TestClient(server.create_app(tmp_path, clock=clock, creator_secret=CREATOR), headers=H)
     box = make_box(before)
     ids = five_smiles(before, box, clock)
     clock.t += 1
     broken = upload(before, box, face_jpeg(BROKEN_WIDTH))["id"]
     # After the deploy.
     monkeypatch.setattr(server, "BACKFILL_BATCH", 4)
-    after = TestClient(
-        server.create_app(tmp_path, clock=clock, creator_secret=CREATOR, face_of=fake_faces), headers={"Origin": ORIGIN}
-    )
+    after = TestClient(server.create_app(tmp_path, clock=clock, creator_secret=CREATOR, face_of=fake_faces), headers=H)
     url = f"/boxes/{box['box_id']}/faces/backfill"
     assert [s["id"] for s in listing(after, box, box["join_key"])] == [broken, *reversed(ids)]  # not grouped yet
     first = after.post(url, headers=k(box["owner_key"])).json()
@@ -445,15 +445,13 @@ def test_backfill_skips_smiles_deleted_while_it_ran(tmp_path: Path, clock: Clock
             holder["delete"]()  # the owner deletes a smile while the backfill is embedding
         return IGOR
 
-    before = TestClient(server.create_app(tmp_path, clock=clock, creator_secret=CREATOR), headers={"Origin": ORIGIN})
+    before = TestClient(server.create_app(tmp_path, clock=clock, creator_secret=CREATOR), headers=H)
     box = make_box(before)
     clock.t += 1
     a = upload(before, box, face_jpeg(64))["id"]
     clock.t += 1
     b = upload(before, box, face_jpeg(64, 65))["id"]
-    after = TestClient(
-        server.create_app(tmp_path, clock=clock, creator_secret=CREATOR, face_of=slow_faces), headers={"Origin": ORIGIN}
-    )
+    after = TestClient(server.create_app(tmp_path, clock=clock, creator_secret=CREATOR, face_of=slow_faces), headers=H)
     holder["delete"] = lambda: after.delete(
         f"/boxes/{box['box_id']}/smiles/{b}", headers=k(box["owner_key"])
     ).raise_for_status()
@@ -524,9 +522,7 @@ def test_real_models_tell_people_apart(embedder: faces.FaceEmbedder) -> None:
 
 @real
 def test_real_models_through_the_server(tmp_path: Path, clock: Clock, embedder: faces.FaceEmbedder) -> None:
-    c = TestClient(
-        server.create_app(tmp_path, clock=clock, creator_secret=CREATOR, face_of=embedder), headers={"Origin": ORIGIN}
-    )
+    c = TestClient(server.create_app(tmp_path, clock=clock, creator_secret=CREATOR, face_of=embedder), headers=H)
     box = make_box(c)
     shots = [
         sample("smile-02.jpg"),
@@ -542,3 +538,75 @@ def test_real_models_through_the_server(tmp_path: Path, clock: Clock, embedder: 
     meta = meta_of(tmp_path, box)
     assert [meta["smiles"][i]["person"] for i in ids] == ["p1", "p2", "p1", "p2", "p1"]
     assert [s["person"] for s in listing(c, box, box["owner_key"])] == ["p1", "p2", "p1", "p2", "p1"]
+
+
+# ---- security review 2026-12-02 ----
+
+
+@pytest.mark.parametrize("consent", ["", "1", "2", "abc", "-3", "9999999"])
+def test_no_grouping_without_the_face_wording(
+    fc: TestClient, tmp_path: Path, consent: str, fake_faces: FakeFaces
+) -> None:
+    # An older tab, another client, or a device that agreed only to older words: never embedded,
+    # and the backfill leaves it alone too (finding 3).
+    box = make_box(fc)
+    up = upload(fc, box, face_jpeg(64), headers={**k(box["join_key"]), "X-Consent": consent})
+    assert fake_faces.calls == 0
+    assert meta_of(tmp_path, box)["smiles"][up["id"]] == {"face": None, "face_skipped": "consent"}
+    r = fc.post(f"/boxes/{box['box_id']}/faces/backfill", headers=k(box["owner_key"])).json()
+    assert r == {"grouped": 0, "failed": 0, "remaining": 0} and fake_faces.calls == 0
+
+
+def test_a_bad_embedding_never_fails_an_upload(fc: TestClient, tmp_path: Path, fake_faces: FakeFaces) -> None:
+    # NaN or a wrong length from the model: the upload still works, with an undo token, and the
+    # smile stays ungrouped (finding 1).
+    fake_faces.vectors = {100: [math.nan] * faces.DIMS, 101: [0.5] * 3}
+    box = make_box(fc)
+    for width in (100, 101):
+        up = upload(fc, box, face_jpeg(width))
+        assert up["undo_token"]
+        assert up["id"] not in meta_of(tmp_path, box).get("smiles", {})
+
+
+def test_a_corrupt_stored_embedding_is_ignored(fc: TestClient, clock: Clock, tmp_path: Path) -> None:
+    box = make_box(fc)
+    a = upload(fc, box, face_jpeg(64))["id"]
+    meta = meta_of(tmp_path, box)
+    meta["smiles"][a]["face"] = "not base64!"
+    (tmp_path / "boxes" / box["box_id"] / "meta.json").write_text(json.dumps(meta))
+    clock.t += 1
+    b = upload(fc, box, face_jpeg(64, 70))["id"]
+    assert meta_of(tmp_path, box)["smiles"][b]["person"] == "p2"  # p1's only embedding was unreadable
+
+
+def test_entries_whose_image_is_gone_are_dropped_on_the_next_write(
+    fc: TestClient, clock: Clock, tmp_path: Path
+) -> None:
+    # A crash between deleting an image and writing meta.json must not leave its embedding for good.
+    box = make_box(fc)
+    a = upload(fc, box, face_jpeg(64))["id"]
+    (tmp_path / "boxes" / box["box_id"] / f"{a}.jpg").unlink()
+    assert a in meta_of(tmp_path, box)["smiles"]
+    clock.t += 1
+    upload(fc, box, face_jpeg(72))
+    assert a not in meta_of(tmp_path, box)["smiles"]
+    assert len(stored_embeddings(tmp_path)) == 1
+
+
+def test_the_backfill_gives_up_on_a_smile_that_keeps_failing(
+    tmp_path: Path, clock: Clock, fake_faces: FakeFaces
+) -> None:
+    # Finding 4: a broken image can't stall the backfill for the smiles after it.
+    before = TestClient(server.create_app(tmp_path, clock=clock, creator_secret=CREATOR), headers=H)
+    box = make_box(before)
+    broken = upload(before, box, face_jpeg(BROKEN_WIDTH))["id"]
+    clock.t += 1
+    upload(before, box, face_jpeg(64))
+    after = TestClient(server.create_app(tmp_path, clock=clock, creator_secret=CREATOR, face_of=fake_faces), headers=H)
+    url = f"/boxes/{box['box_id']}/faces/backfill"
+    got = [after.post(url, headers=k(box["owner_key"])).json() for _ in range(4)]
+    assert got[0] == {"grouped": 1, "failed": 1, "remaining": 1}
+    assert got[1] == {"grouped": 0, "failed": 1, "remaining": 1}
+    assert got[2] == {"grouped": 0, "failed": 1, "remaining": 0}
+    assert got[3] == {"grouped": 0, "failed": 0, "remaining": 0}
+    assert meta_of(tmp_path, box)["smiles"][broken] == {"face_tries": 3}

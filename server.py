@@ -64,6 +64,9 @@ SWEEP_EVERY = 6 * 3600
 PERMANENT_BOXES = frozenset({"NtEquRJ9fJYt1MpW"})
 ACTIVITY_WRITE_EVERY = 3600  # bump last_activity on reads at most hourly, so reads rarely write
 BACKFILL_BATCH = 40  # smiles embedded per backfill call: well inside the 60 s request timeout
+BACKFILL_TRIES = 3  # a smile whose embedding keeps failing is skipped after this many backfills
+CONSENT_HEADER = "X-Consent"  # the about-card version this device agreed to (index.html CONSENT_VERSION)
+FACES_CONSENT = 3  # the version whose words say smiles are grouped by face
 
 # The Smilebox site (GitHub Pages), idvork.in, and any localhost port for local previews.
 ALLOWED_ORIGINS = r"https://idvorkin-ai-tools\.github\.io|https://idvork\.in|http://localhost(:\d+)?"
@@ -112,6 +115,10 @@ UNDO_SECONDS = 10  # how long the page offers "Remove my smile" right after a ca
 # take any of them back for an hour. The token removes only its own smile, once.
 UNDO_WINDOW_SECONDS = 3600
 UNDO_GRACE_SECONDS = 5  # network lag between the tap and the server
+
+
+# What embed() hands store_smile when the uploader's page didn't show the face-grouping wording.
+NO_CONSENT: Literal["no-consent"] = "no-consent"
 
 
 def _hash(secret: str) -> str:
@@ -249,7 +256,7 @@ def create_app(
         CORSMiddleware,
         allow_origin_regex=ALLOWED_ORIGINS,
         allow_methods=["GET", "POST", "PATCH", "DELETE"],
-        allow_headers=[KEY_HEADER, CREATOR_HEADER, UNDO_HEADER, SESSION_HEADER, "Content-Type"],
+        allow_headers=[KEY_HEADER, CREATOR_HEADER, UNDO_HEADER, SESSION_HEADER, CONSENT_HEADER, "Content-Type"],
         max_age=600,
     )
 
@@ -276,6 +283,10 @@ def create_app(
         return meta
 
     def write_meta(box_id: str, meta: dict) -> None:
+        # Drop the entry (country, guest tag, face embedding) of any smile whose image is gone, so
+        # a write that failed halfway through a delete can't leave biometric data behind for good.
+        if meta.get("smiles"):
+            meta["smiles"] = {i: e for i, e in meta["smiles"].items() if (box_dir(box_id) / f"{i}.jpg").exists()}
         tmp = box_dir(box_id) / "meta.json.tmp"
         tmp.write_text(json.dumps(meta))
         tmp.replace(box_dir(box_id) / "meta.json")
@@ -493,8 +504,14 @@ def create_app(
         await run_in_threadpool(check)
         data = await read_capped(request, MAX_BYTES)
         jpeg = await run_in_threadpool(clean_jpeg, data)
-        face = await run_in_threadpool(embed, jpeg)
+        # Only a page that showed the about card's face-grouping line (consent 3) gets grouped; an
+        # older tab or any other client's smile stays ungrouped (security review 2026-12-02, finding 3).
+        face = await run_in_threadpool(embed, jpeg) if consented(request) else NO_CONSENT
         return await run_in_threadpool(store_smile, request, box_id, jpeg, face)
+
+    def consented(request: Request) -> bool:
+        offered = request.headers.get(CONSENT_HEADER, "")
+        return offered.isdigit() and len(offered) < 6 and int(offered) >= FACES_CONSENT
 
     def embed(jpeg: bytes) -> list[float] | Literal[False] | None:
         """The smile's face embedding, None for "looked, no face", or False for "not looked at"
@@ -502,15 +519,25 @@ def create_app(
         if face_of is None:
             return False
         try:
-            return face_of(jpeg)
+            vec = face_of(jpeg)
+            if vec is not None:
+                faces.encode(vec)  # NaN, inf or the wrong length raise here, not later under the lock
+            return vec
         except Exception as e:
             print(f"smilebox: face embedding failed: {type(e).__name__}")
             return False
 
-    def note_face(entries: dict[str, dict[str, Any]], smile_id: str, face: list[float] | None) -> None:
+    def note_face(
+        entries: dict[str, dict[str, Any]], smile_id: str, face: list[float] | Literal["no-consent"] | None
+    ) -> None:
         """Record what embed() found for a smile in meta["smiles"]: the embedding and its person, or
         that it has no face. Call under the lock, before the caller writes meta."""
         entry = entries.setdefault(smile_id, {})
+        entry.pop("face_tries", None)
+        if face == NO_CONSENT:
+            entry["face"] = None  # never looked at, and never will be: the backfill skips it
+            entry["face_skipped"] = "consent"
+            return
         if face is None:
             entry["face"] = None
             entry.pop("person", None)
@@ -540,7 +567,7 @@ def create_app(
         return info
 
     def store_smile(
-        request: Request, box_id: str, jpeg: bytes, face: list[float] | Literal[False] | None = False
+        request: Request, box_id: str, jpeg: bytes, face: list[float] | Literal[False, "no-consent"] | None = False
     ) -> dict[str, Any]:
         code = country(request)
         email = session_email(request)  # signed in: the smile goes in their "My smiles"
@@ -571,7 +598,7 @@ def create_app(
             if entry:
                 meta.setdefault("smiles", {})[smile_id] = entry
             if face is not False:
-                note_face(meta.setdefault("smiles", {}), smile_id, face)
+                note_face(meta.setdefault("smiles", {}), smile_id, face)  # can't raise: embed() checked it
             touch(box_id, meta, force=True)  # writes meta.json, with the smile's entry
             on_write()
         return {
@@ -692,7 +719,7 @@ def create_app(
         with lock:
             meta, _ = authorize(request, box_id, need="owner", action="write")
             entries = meta.get("smiles", {})
-            todo = [i for i in reversed(smile_ids(box_id)) if "face" not in entries.get(i, {})]
+            todo = [i for i in reversed(smile_ids(box_id)) if pending(entries.get(i, {}))]
             batch = {}
             for i in todo[:BACKFILL_BATCH]:
                 try:
@@ -708,17 +735,23 @@ def create_app(
             present = set(smile_ids(box_id))
             done = failed = 0
             for i, face in found.items():  # oldest first, so p1 is whoever smiled first
-                if i not in present or "face" in entries.get(i, {}):
+                if i not in present or not pending(entries.get(i, {})):
                     continue  # deleted, or grouped by someone else meanwhile
                 if face is False:
                     failed += 1
+                    entry = entries.setdefault(i, {})
+                    entry["face_tries"] = int(entry.get("face_tries", 0)) + 1
                     continue
                 note_face(entries, i, face)
                 done += 1
             write_meta(box_id, meta)  # no last_activity bump: housekeeping isn't activity
             on_write()
-            remaining = sum(1 for i in present if "face" not in entries.get(i, {}))
+            remaining = sum(1 for i in present if pending(entries.get(i, {})))
         return {"grouped": done, "failed": failed, "remaining": remaining}
+
+    def pending(entry: dict[str, Any]) -> bool:
+        """Never looked at for a face, and not given up on after BACKFILL_TRIES failures."""
+        return "face" not in entry and int(entry.get("face_tries", 0)) < BACKFILL_TRIES
 
     # ---- who manages a box ----
 

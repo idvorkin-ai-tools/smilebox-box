@@ -73,6 +73,8 @@ auth/sessions.json                {sha256(session): {email, created, expires}}
 
 **Face grouping.** At upload, after `clean_jpeg`, a worker thread runs `faces.FaceEmbedder` on the re-encoded image: YuNet finds faces, the largest one (at least 24 px a side) is aligned and SFace gives 128 numbers, normalised to unit length. Then, under the storage lock, `faces.assign_person` compares it by cosine similarity with each person already in the box (the sum of their unit embeddings, computed from the smiles still there, never stored) and takes the best match at or above SFace's 0.363, else the next id. The smile's entry gets `face` (base64 float32) and `person`; `face: null` means "looked, no face"; no `face` key means "never looked" (before this change, or the models were off or failed), which is what the backfill picks up. Keeping it in `meta.json` means `remove_smile`'s one `pop` takes the embedding along by every route a smile leaves; at ~0.7 KB a smile, a 100-smile box's `meta.json` is ~70 KB.
 
+Only uploads whose `X-Consent` header (the about-card version the device agreed to) is 3 or more are embedded; the rest get `face: null, face_skipped: "consent"`, which the backfill also skips.
+
 The list endpoint returns `faces.interleave(...)`: people round-robin, the largest group first, newest first within a group, smiles without a face (or not looked at) as one more group, so Igor, someone, Igor, someone, Igor instead of three Igors in a row. `smile_ids()` stays newest-first: drop-oldest depends on it. The page plays the list in the order it gets; the owner grid can "Group by person" (a per-device preference), which sorts tiles by person id and labels them "person 1", "person 2". Only managers get person ids.
 
 The models are `opencv_zoo` files pinned by commit and sha256 in `faces.py`; the Modal image runs `python faces.py /faces` at build time, which downloads and checks them, and the server checks them again at start. With them missing, uploads still work and nothing is grouped.
@@ -110,7 +112,7 @@ The counts live in memory and reset whenever the container restarts (it scales t
 
 ## CORS
 
-`allow_origin_regex` matches exactly `https://idvorkin-ai-tools.github.io` (the site), `https://idvork.in`, and `http://localhost` on any port (local previews). Methods `GET POST PATCH DELETE`; headers `X-Box-Key`, `X-Creator-Key`, `X-Undo-Token`, `X-Session`, `Content-Type`. The CORS middleware is the outermost layer, so `403`, `409` and `429` reach the page with CORS headers and the page can show the reason. CORS only limits browsers; the keys are what protect the data.
+`allow_origin_regex` matches exactly `https://idvorkin-ai-tools.github.io` (the site), `https://idvork.in`, and `http://localhost` on any port (local previews). Methods `GET POST PATCH DELETE`; headers `X-Box-Key`, `X-Creator-Key`, `X-Undo-Token`, `X-Session`, `X-Consent`, `Content-Type`. The CORS middleware is the outermost layer, so `403`, `409` and `429` reach the page with CORS headers and the page can show the reason. CORS only limits browsers; the keys are what protect the data.
 
 ## The page
 
