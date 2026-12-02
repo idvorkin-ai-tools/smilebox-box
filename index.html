@@ -1228,8 +1228,9 @@ async function captureSmile() {
   const blob = await grabSmile()
   if (!blob) return
   if (share) {
+    const kind = boxKind(share.id) // share can be gone after the upload's refresh
     if (!(await uploadSmile(blob))) return
-    track('smile', boxKind(share.id))
+    track('smile', kind)
   } else {
     await addSmile(blob)
     track('smile', 'local')
@@ -1518,10 +1519,11 @@ function offerUndo(boxId, added) {
 document.getElementById('undo-btn').addEventListener('click', async () => {
   if (!undo || !share || share.id !== undo.boxId) return clearUndo()
   const { id, token } = undo
+  const kind = boxKind(share.id)
   clearUndo()
   try {
     await boxApi(`/boxes/${share.id}/smiles/${id}/undo`, { method: 'DELETE', headers: { 'X-Undo-Token': token } })
-    track('undo', boxKind(share.id))
+    track('undo', kind)
     toast('Your smile is out of the box.', 2500)
   } catch (e) {
     toast(e.status === 403 ? 'Too late to remove it. The box owner can still delete it.' : "Your smile wasn't removed. Try again.")

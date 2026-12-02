@@ -79,6 +79,19 @@ async function open(browser, websiteId, url) {
     await ctx.close()
   }
 
+  // The real Join button on a private box's link sends join with box=private.
+  {
+    const { page, sent, ctx } = await open(browser, 'test-website-id', `${ORIGIN}/?box=${BOX}#k=${KEY}`)
+    await page.waitForFunction(() => window.umami, null, { timeout: 10000 })
+    await page.locator('#join-btn').waitFor({ state: 'visible', timeout: 10000 })
+    await page.locator('#join-btn').click()
+    await page.waitForTimeout(800)
+    const join = sent.map(b => JSON.parse(b).payload).find(p => p.name === 'join')
+    check(join && JSON.stringify(join.data) === '{"box":"private"}', `Join button sends join with box=private (${join && JSON.stringify(join.data)})`)
+    check(![BOX, KEY].some(s => sent.join('\n').includes(s)), 'join: no box id or key in what Umami got')
+    await ctx.close()
+  }
+
   await browser.close()
   console.log(failures ? `${failures} FAILED` : 'all passed')
   process.exit(failures ? 1 : 0)
