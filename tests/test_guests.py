@@ -278,3 +278,20 @@ def test_my_smiles_has_its_own_limits(tmp_path: Path, clock: Clock, fake: FakeSi
     url = f"/me/smiles/{box['box_id']}/{smile['id']}"
     assert [c.get(url, headers=g).status_code for _ in range(3)] == [200, 200, 429]
     assert [c.get("/me/smiles", headers=g).status_code for _ in range(3)] == [200, 200, 429]
+
+
+def test_owners_cant_orphan_a_guests_smiles_by_email(gc: TestClient) -> None:
+    owner = sign_in(gc, OWNER)
+    box = gc.post("/boxes", headers=owner).json()
+    g = sign_in(gc, GUEST)
+    add_as(gc, box, g)
+    r = gc.patch(f"/boxes/{box['box_id']}/managers", headers=owner, json={"email": GUEST, "role": None})
+    assert r.status_code == 200 and {"email": GUEST, "role": None} not in r.json()["managers"]
+    assert len(mine(gc, g)) == 1  # never a manager here, so nothing was stripped
+
+
+def test_an_owner_key_holder_signed_in_isnt_tagged(gc: TestClient) -> None:
+    box = make_box(gc)  # a key-only box: the signed-in account isn't in managers
+    g = sign_in(gc, GUEST)
+    assert not add_as(gc, box, g, key=box["owner_key"])["mine"]
+    assert add_as(gc, box, g)["mine"]  # with the join key they're a member: tagged
