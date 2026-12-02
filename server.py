@@ -710,10 +710,12 @@ def create_app(
         return {"deleted": box_id}
 
     @app.post("/boxes/{box_id}/faces/backfill")
-    def backfill_faces(box_id: str, request: Request) -> dict[str, int]:
+    def backfill_faces(box_id: str, request: Request, regroup: bool = False) -> dict[str, int]:
         """Owner only: group smiles that were never looked at for a face (taken before grouping, or
         while the models were off). Oldest first, at most BACKFILL_BATCH a call; call again until
-        `remaining` is 0. Answers counts only."""
+        `remaining` is 0. With ?regroup=1 it then redoes every person id in the box from the stored
+        embeddings (faces.regroup: order-independent, under the current rule), for a box grouped
+        under an older one; no image is looked at again for that. Answers counts only."""
         if face_of is None:
             raise HTTPException(503, "face grouping isn't set up on this server")
         with lock:
@@ -744,10 +746,20 @@ def create_app(
                     continue
                 note_face(entries, i, face)
                 done += 1
+            changed = 0
+            if regroup:
+                # ponytail: average linkage is O(n^3) in numpy, ~1 s at the 500-smile cap, under the
+                # lock; owner-only and rare. Move it outside the lock if boxes grow.
+                people = faces.regroup([i for i in reversed(smile_ids(box_id))], entries)
+                for i, person in people.items():
+                    if entries[i].get("person") != person:
+                        entries[i]["person"] = person
+                        changed += 1
             write_meta(box_id, meta)  # no last_activity bump: housekeeping isn't activity
             on_write()
             remaining = sum(1 for i in present if pending(entries.get(i, {})))
-        return {"grouped": done, "failed": failed, "remaining": remaining}
+        result = {"grouped": done, "failed": failed, "remaining": remaining}
+        return {**result, "regrouped": changed} if regroup else result
 
     def pending(entry: dict[str, Any]) -> bool:
         """Never looked at for a face, and not given up on after BACKFILL_TRIES failures."""

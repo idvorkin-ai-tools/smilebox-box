@@ -37,7 +37,7 @@ This repo holds both halves: the page (`index.html`, served by GitHub Pages) and
 | `tests/test_types.py`  | Runs `ty check` over the repo, so the test run fails on a type error             |
 | `tests/e2e_browser.cjs` | Two-phone browser test of the live server through the Smilebox page (Playwright, fake camera) |
 | `tests/test_geo.py`    | The country lookup, the pinned file's hashes, and that only the ISO code (never the IP) is stored |
-| `tests/test_faces.py`  | Grouping with fixed fake embeddings, centroids recomputed on delete, the interleave order, every way a smile goes taking its embedding, no embedding in any response, the owner-only backfill, and the real models on generated sample faces (`tests/faces/`, skipped until `uv run python faces.py` has downloaded them) |
+| `tests/test_faces.py`  | Grouping with fixed fake embeddings, a deleted smile no longer counting for its person, the two-lookalike-selfies regression and `?regroup=1`, the interleave order, every way a smile goes taking its embedding, no embedding in any response, the owner-only backfill, and the real models on generated sample faces (`tests/faces/`, skipped until `uv run python faces.py` has downloaded them) |
 | `tests/faces_browser.cjs` | The loop and owner grid in the server's interleaved order, "Group by person" for managers only, the about card's grouping line and consent version 3 (Playwright, API stubbed) |
 | `tests/test_guests.py` | Guest tags (per-box HMAC, never the email or returned), My smiles across boxes, the same 404 for anything not yours, no box powers for guests, the co-manager who is a guest elsewhere |
 | `tests/guests_browser.cjs` | Guest sign-in in the page: the about card's optional link, a signed-in capture landing in My smiles with its flag, removing from there with no box key, an older server, signing out (Playwright, API stubbed) |
@@ -114,7 +114,7 @@ Every box call sends its key in the `X-Box-Key` header: the join key (view and a
 | `PATCH /boxes/{id}`                  | owner or manager               | Sets `max_smiles` (1 to 500, default 100) and `when_full` (`reject` or `drop_oldest`)    |
 | `POST /boxes/{id}/join-key`          | owner or manager               | New join key; the old one stops working                                                  |
 | `DELETE /boxes/{id}`                 | owner                          | Deletes the box and every smile in it                                                    |
-| `POST /boxes/{id}/faces/backfill`    | owner                          | Groups up to 40 smiles never looked at for a face, oldest first; answers `{grouped, failed, remaining}` |
+| `POST /boxes/{id}/faces/backfill`    | owner                          | Groups up to 40 smiles never looked at for a face, oldest first; answers `{grouped, failed, remaining}`. `?regroup=1` also redoes every person id in the box from the stored embeddings and adds `regrouped` |
 | `PATCH /boxes/{id}/managers`         | owner                          | `{email, role}`: role `manager` or `owner` adds, `null` removes. Signed in with the owner key, your own email as owner links the box to your account |
 | `POST /auth/code`                    | anyone (rate-limited)          | Emails a sign-in code to `{email}`                                                       |
 | `POST /auth/code/verify`             | anyone (rate-limited)          | `{email, code}` → `{session, email, creator}`                                            |

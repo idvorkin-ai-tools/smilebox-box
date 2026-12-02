@@ -145,8 +145,9 @@ def test_embeddings_round_trip_and_bad_ones_are_refused() -> None:
         faces.encode([math.nan] + v[1:])
 
 
-def test_the_threshold_is_sfaces_own() -> None:
-    assert faces.SAME_PERSON_COSINE == 0.363
+def test_the_thresholds() -> None:
+    assert faces.SAME_PERSON_COSINE == 0.363  # SFace's own, for one pair of good photos
+    assert faces.GROUP_COSINE == 0.45  # what grouping uses (see faces.py for why)
 
 
 def test_assign_person_matches_centroids_or_makes_a_new_id() -> None:
@@ -610,3 +611,96 @@ def test_the_backfill_gives_up_on_a_smile_that_keeps_failing(
     assert got[2] == {"grouped": 0, "failed": 1, "remaining": 0}
     assert got[3] == {"grouped": 0, "failed": 0, "remaining": 0}
     assert meta_of(tmp_path, box)["smiles"][broken] == {"face_tries": 3}
+
+
+# ---- regression: two people merged in the shared box (2026-12-02) ----
+# Measured on the five real smiles (never committed): small selfies of two different men scored
+# 0.30 to 0.39 against each other, above SFace's 0.363, while one man's three scored 0.55 to 0.68
+# with each other and the other man's two 0.96. Grouping in upload order (the other man twice, then
+# Igor three times) put all five in p1. These synthetic vectors have the same geometry.
+
+
+def geometry(seed: int) -> tuple[list[list[float]], list[list[float]]]:
+    """(three photos of one person, two of another): cross cosine ~0.38, within ~0.6 and ~0.95."""
+    shared, a, b = 0.62, math.sqrt(0.6 - 0.62**2), math.sqrt(0.955 - 0.62**2)
+
+    def vec(person_axis: int, weight: float, noise_axis: int) -> list[float]:
+        v = [0.0] * faces.DIMS
+        v[0], v[person_axis] = shared, weight
+        v[noise_axis] = math.sqrt(1 - shared**2 - weight**2)
+        return v
+
+    first = [vec(1, a, 10 + seed + n) for n in range(3)]
+    second = [vec(2, b, 40 + seed + n) for n in range(2)]
+    return first, second
+
+
+def test_the_regression_geometry_is_what_broke() -> None:
+    first, second = geometry(0)
+    cross = [faces.cosine(x, y) for x in first for y in second]
+    assert all(0.36 < c < 0.40 for c in cross)  # above SFace's 0.363: what merged them
+    assert max(cross) > faces.SAME_PERSON_COSINE
+    assert all(0.55 < faces.cosine(x, y) < 0.65 for x, y in [(first[0], first[1]), (first[0], first[2])])
+    assert faces.cosine(second[0], second[1]) > 0.9
+
+
+def test_two_people_whose_selfies_look_alike_stay_apart(
+    fc: TestClient, clock: Clock, tmp_path: Path, fake_faces: FakeFaces
+) -> None:
+    first, second = geometry(0)
+    # Upload order as in the shared box: the second person twice, then the first three times.
+    fake_faces.vectors = {100: second[0], 101: second[1], 102: first[0], 103: first[1], 104: first[2]}
+    box = make_box(fc)
+    ids = []
+    for width in range(100, 105):
+        clock.t += 1
+        ids.append(upload(fc, box, face_jpeg(width))["id"])
+    meta = meta_of(tmp_path, box)
+    assert [meta["smiles"][i]["person"] for i in ids] == ["p1", "p1", "p2", "p2", "p2"]
+    assert [s["person"] for s in listing(fc, box, box["owner_key"])] == ["p2", "p1", "p2", "p1", "p2"]
+
+
+def test_regroup_is_order_independent() -> None:
+    first, second = geometry(3)
+    vecs = {"a1": first[0], "b1": second[0], "a2": first[1], "b2": second[1], "a3": first[2]}
+    entries: dict[str, dict[str, Any]] = {i: {"face": faces.encode(v), "person": "p1"} for i, v in vecs.items()}
+    entries["n"] = {"face": None}
+    got = faces.regroup(["a1", "b1", "a2", "n", "b2", "a3"], entries)
+    assert got == {"a1": "p1", "b1": "p2", "a2": "p1", "b2": "p2", "a3": "p1"}
+    backwards = faces.regroup(["a3", "b2", "a2", "b1", "a1"], entries)
+    assert backwards == {"a3": "p1", "b2": "p2", "a2": "p1", "b1": "p2", "a1": "p1"}  # same split
+    assert faces.regroup([], {}) == {}
+
+
+def test_regroup_fixes_a_box_grouped_under_the_old_rule(
+    fc: TestClient, clock: Clock, tmp_path: Path, fake_faces: FakeFaces
+) -> None:
+    first, second = geometry(0)
+    fake_faces.vectors = {100: second[0], 101: second[1], 102: first[0], 103: first[1], 104: first[2]}
+    box = make_box(fc)
+    ids = []
+    for width in range(100, 105):
+        clock.t += 1
+        ids.append(upload(fc, box, face_jpeg(width))["id"])
+    # As deployed: everyone in p1.
+    path = tmp_path / "boxes" / box["box_id"] / "meta.json"
+    meta = json.loads(path.read_text())
+    for i in ids:
+        meta["smiles"][i]["person"] = "p1"
+    path.write_text(json.dumps(meta))
+    url = f"/boxes/{box['box_id']}/faces/backfill?regroup=1"
+    h = sign_in(fc, HELPER)
+    fc.patch(f"/boxes/{box['box_id']}/managers", json={"email": HELPER, "role": "manager"}, headers=k(box["owner_key"]))
+    assert fc.post(url, headers=k(box["join_key"])).status_code == 403
+    assert fc.post(url, headers=h).status_code == 403
+    calls = fake_faces.calls
+    r = fc.post(url, headers=k(box["owner_key"])).json()
+    assert r == {"grouped": 0, "failed": 0, "remaining": 0, "regrouped": 3}
+    assert fake_faces.calls == calls  # from the stored embeddings: no image looked at again
+    meta = meta_of(tmp_path, box)
+    assert [meta["smiles"][i]["person"] for i in ids] == ["p1", "p1", "p2", "p2", "p2"]
+    assert [s["person"] for s in listing(fc, box, box["owner_key"])] == ["p2", "p1", "p2", "p1", "p2"]
+    assert fc.post(url, headers=k(box["owner_key"])).json()["regrouped"] == 0  # idempotent
+    # Without the flag, the answer is as before.
+    plain = fc.post(f"/boxes/{box['box_id']}/faces/backfill", headers=k(box["owner_key"])).json()
+    assert plain == {"grouped": 0, "failed": 0, "remaining": 0}
