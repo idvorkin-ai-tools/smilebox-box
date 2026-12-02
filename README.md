@@ -45,6 +45,7 @@ This repo holds both halves: the page (`index.html`, served by GitHub Pages) and
 | `analytics/make_secret.py` | Builds the Modal Secret `smilebox-umami` (Neon URLs, `APP_SECRET`) from `analytics/.env.local` without printing values |
 | `analytics/neon.ts`    | Neon project policy (`neon init` / `neon deploy`); `.env.local` it writes is gitignored |
 | `tests/capture_browser.cjs` | Capturing into a shared box: the first auto capture's notice pauses auto capture until "Got it", later ones show "Added. Others can see it.", "Your smiles this visit" removes with each smile's own token, and the on-device box shows none of it (Playwright, API stubbed, fake camera) |
+| `tests/guest_view_browser.cjs` | "View as a guest" on an owner's device: the about card with no owner controls, an upload as a member with the public join key, "Back to my view", localStorage unchanged throughout, and Sign out dropping the session (Playwright, API stubbed, fake camera) |
 | `tests/umami_browser.cjs` | Usage counts: no Umami script while `UMAMI_WEBSITE_ID` is empty, and with it set no box id or key reaches Umami and the on-device box sends no smile (Playwright, all network stubbed) |
 
 ## Run the tests

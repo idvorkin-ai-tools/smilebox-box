@@ -84,6 +84,29 @@ body {
 main {
   padding: 0 12px;
 }
+#guest-bar {
+  padding: 6px 16px;
+  background: rgba(255, 200, 61, 0.16);
+  color: #f6f0e4;
+  font-size: 0.9rem;
+}
+.sb-link {
+  padding: 0;
+  border: none;
+  background: none;
+  color: #ffc83d;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+#account-guest-row {
+  margin-top: 10px;
+  font-size: 0.9rem;
+}
+#signout-note {
+  margin: 8px 0 0;
+  font-size: 0.9rem;
+}
 #smile-box {
   box-shadow: 0 0 0 1px rgba(246, 240, 228, 0.12);
 }
@@ -120,6 +143,7 @@ main {
     <a href="https://idvork.in/smilebox">The story</a>
   </span>
 </header>
+<div id="guest-bar" role="status" hidden>Viewing as a guest · <button id="guest-back" type="button" class="sb-link">Back to my view</button></div>
 <main>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600&display=swap">
 
@@ -1301,7 +1325,9 @@ main {
         <ul id="account-boxes"></ul>
       </div>
       <div class="sb-row"><button id="signout-btn" type="button">Sign out</button></div>
+      <p id="signout-note" hidden>Signing out ends this sign-in on this device and on the server. Your owner link still works on this device.</p>
     </div>
+    <p id="account-guest-row" hidden><button id="guest-view-account" type="button" class="sb-link">View as a guest</button> (this tab only: see the box as a new visitor would. Your keys stay on this device.)</p>
     <p id="account-error" role="alert"></p>
   </section>
   <!-- END SIGN-IN -->
@@ -1331,7 +1357,7 @@ main {
       <button id="admin-owner-link" type="button">Copy owner link</button>
       <button id="admin-delete-box" type="button" class="sb-danger">Delete this box</button>
     </div>
-    <p class="sb-hint" id="admin-hint">The owner link opens this view on another device. Keep it to yourself. A new join link stops the old link and QR code from working, for everyone.</p>
+    <p class="sb-hint" id="admin-hint">The owner link opens this view on another device. Keep it to yourself. A new join link stops the old link and QR code from working, for everyone. <button id="guest-view-admin" type="button" class="sb-link">View as a guest</button> (this tab only).</p>
     <div class="sb-managers" id="admin-people">
       <div class="sb-panel-title">People who manage this box</div>
       <p id="managers-note">Signed-in co-managers can delete smiles, change the cap and make a new join link. Only owners can delete the box or change who manages it.</p>
@@ -1447,7 +1473,25 @@ function flagBadge(code) {
   return span
 }
 
+// "View as a guest" (this tab only): a sessionStorage flag makes the page ignore every stored key
+// and session and behave as a brand-new visitor's would. localStorage is never touched while it
+// is on: the identity keys below load empty and are not written back, so the owner's keys survive.
+const GUEST_VIEW_KEY = 'smilebox.viewAsGuest'
+const IDENTITY_KEYS = new Set(['smilebox.boxes', 'smilebox.creator', 'smilebox.account'])
+let guestView = false
+try {
+  guestView = sessionStorage.getItem(GUEST_VIEW_KEY) === '1'
+} catch (e) {}
+function setGuestView(on) {
+  try {
+    if (on) sessionStorage.setItem(GUEST_VIEW_KEY, '1')
+    else sessionStorage.removeItem(GUEST_VIEW_KEY)
+  } catch (e) {}
+  location.href = location.pathname // a clean start, with the flag flipped
+}
+
 function loadJson(key, fallback) {
+  if (guestView && IDENTITY_KEYS.has(key)) return fallback
   try {
     const v = localStorage.getItem(key)
     return v === null ? fallback : JSON.parse(v)
@@ -1456,6 +1500,7 @@ function loadJson(key, fallback) {
   }
 }
 function saveJson(key, value) {
+  if (guestView && IDENTITY_KEYS.has(key)) return // a guest's keys live in memory for this load only
   try {
     if (value === undefined) localStorage.removeItem(key)
     else localStorage.setItem(key, JSON.stringify(value))
@@ -2298,6 +2343,10 @@ async function uploadSmile(blob, auto = false) {
   return true
 }
 
+function hasStoredIdentity() {
+  return ownedBoxIds().length > 0 || !!creatorKey || !!account || Object.keys(boxKeys).length > 0
+}
+
 function ownedBoxIds() {
   return Object.keys(boxKeys).filter(id => boxKeys[id].owner)
 }
@@ -2561,6 +2610,8 @@ function renderAccount() {
   document.getElementById('account-out').hidden = signedIn
   document.getElementById('account-in').hidden = !signedIn
   if (signedIn) document.getElementById('account-who').textContent = `Signed in as ${account.email}`
+  document.getElementById('signout-note').hidden = ownedBoxIds().length === 0
+  document.getElementById('account-guest-row').hidden = guestView || !hasStoredIdentity()
   renderControls()
   if (share) renderAdmin()
 }
@@ -2797,11 +2848,17 @@ document.getElementById('code-back').addEventListener('click', () => {
   document.getElementById('code-verify-form').hidden = true
 })
 
+document.getElementById('guest-view-account').addEventListener('click', () => setGuestView(true))
+document.getElementById('guest-view-admin').addEventListener('click', () => setGuestView(true))
+document.getElementById('guest-back').addEventListener('click', () => setGuestView(false))
+document.getElementById('guest-bar').hidden = !guestView
+
 document.getElementById('signout-btn').addEventListener('click', async () => {
   try {
     await boxApi('/auth/session', { method: 'DELETE', key: '' })
   } catch (e) {}
-  signedOut()
+  const owned = ownedBoxIds().length > 0
+  signedOut(owned ? 'Signed out. Your owner link still works on this device.' : '')
   // A box opened only through the account closes with it.
   if (share && !share.owner && !share.join) exitShared()
   else if (share) refreshShared().catch(onShareError)
