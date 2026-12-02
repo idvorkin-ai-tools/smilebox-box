@@ -58,9 +58,11 @@ The counts live in memory and reset whenever the container restarts (it scales t
 
 ## CORS
 
-`allow_origin_regex` matches exactly `https://idvork.in`, `http://localhost` on any port, and `https://c-5004.squeaker-teeth.ts.net` on any port (Igor's tailnet previews). Methods `GET POST PATCH DELETE`; headers `X-Box-Key`, `X-Creator-Key`, `Content-Type`. The CORS middleware is the outermost layer, so `403`, `409` and `429` reach the page with CORS headers and the page can show the reason. CORS only limits browsers; the keys are what protect the data.
+`allow_origin_regex` matches exactly `https://idvorkin-ai-tools.github.io` (the site), `https://idvork.in`, `http://localhost` on any port, and `https://c-5004.squeaker-teeth.ts.net` on any port (Igor's tailnet previews). Methods `GET POST PATCH DELETE`; headers `X-Box-Key`, `X-Creator-Key`, `Content-Type`. The CORS middleware is the outermost layer, so `403`, `409` and `429` reach the page with CORS headers and the page can show the reason. CORS only limits browsers; the keys are what protect the data.
 
 ## The page
+
+`index.html` at the repo root, served by GitHub Pages at https://idvorkin-ai-tools.github.io/smilebox-box/. Plain HTML and one script; libraries from CDNs (MediaPipe Tasks Vision from jsdelivr, qrcode-generator from cdnjs, Fredoka from Google Fonts). The blog's `/smilebox` post tells the story and links here.
 
 - `?box=<id>#k=<join>` on a new device opens the **about card**: a line about Smilebox, the consent line ("Your smile will be shared with everyone who has this box's link") and "Join the box". The camera starts only after that tap. "Not now" drops back to the local, on-device box.
 - Images can't be `<img src>` URLs (they need the key header), so the page fetches each one as a blob, a smile ahead of the loop, and polls the list every 8 seconds while the tab is visible.

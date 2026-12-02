@@ -2,9 +2,12 @@
 
 Shared storage for [Smilebox](https://idvork.in/smilebox): a box that captures smiles. Igor makes a box, shows its QR code, and everyone who scans it can see the smiles inside and add their own. The box's owner can delete any smile, cap the box's size, replace the join link and delete the box.
 
-The page lives in the blog ([`_td/smilebox.md`](https://github.com/idvorkin/idvorkin.github.io/blob/main/_td/smilebox.md)). This repo is only the server: one FastAPI file, deployed on [Modal](https://modal.com).
+**Open it: https://idvorkin-ai-tools.github.io/smilebox-box/** (the story behind it: [idvork.in/smilebox](https://idvork.in/smilebox)).
 
-- Live: `https://idvorkin--smilebox.us-east.modal.run` (`GET /health`)
+This repo holds both halves: the page (`index.html`, served by GitHub Pages) and the server (one FastAPI file on [Modal](https://modal.com)).
+
+- Site: https://idvorkin-ai-tools.github.io/smilebox-box/
+- API: `https://idvorkin--smilebox.us-east.modal.run` (`GET /health`)
 - How it works: [docs/design.md](docs/design.md)
 - Threat model and how to report a problem: [SECURITY.md](SECURITY.md)
 
@@ -20,6 +23,7 @@ The page lives in the blog ([`_td/smilebox.md`](https://github.com/idvorkin/idvo
 
 | File                   | What it is                                                                        |
 | ---------------------- | --------------------------------------------------------------------------------- |
+| `index.html`           | The whole app: camera and smile detection (MediaPipe, on the phone), the loop, local and shared boxes, about card, QR, owner view |
 | `server.py`            | The whole API: storage, auth, limits, CORS. No Modal import.                      |
 | `modal_app.py`         | Deploys `server.py` on one Modal container with a Volume, plus a daily expiry job |
 | `tests/test_server.py` | API tests against a FastAPI `TestClient` and a temp directory                     |
@@ -40,7 +44,9 @@ uvx modal secret create smilebox-creator --from-json creator.json   # {"SMILEBOX
 MODAL_IMAGE_BUILDER_VERSION=2025.06 uvx modal deploy modal_app.py
 ```
 
-The creator unlocks "Make a shared box" on a device by opening `https://idvork.in/smilebox#creator=<secret>` once.
+The creator unlocks "Make a shared box" on a device by opening `https://idvorkin-ai-tools.github.io/smilebox-box/#creator=<secret>` once.
+
+Preview the page locally with `python3 -m http.server 4613` and open `http://localhost:4613/` (localhost is in the server's CORS list).
 
 ## API
 

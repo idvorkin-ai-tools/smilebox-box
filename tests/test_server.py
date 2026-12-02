@@ -227,6 +227,9 @@ def test_sweep_deletes_expired_boxes(tmp_path, clock):
     "origin,allowed",
     [
         ("https://idvork.in", True),
+        ("https://idvorkin-ai-tools.github.io", True),
+        ("https://idvorkin-ai-tools.github.io.evil.example", False),
+        ("https://evil.github.io", False),
         ("http://localhost:4000", True),
         ("http://localhost", True),
         ("https://c-5004.squeaker-teeth.ts.net:8611", True),

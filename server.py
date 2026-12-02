@@ -39,8 +39,11 @@ MAX_SIDE = 2000  # pixels; captures from the page are 480
 EXPIRE_SECONDS = 30 * 24 * 3600
 ACTIVITY_WRITE_EVERY = 3600  # bump last_activity on reads at most hourly, so reads rarely write
 
-# https://idvork.in, any localhost port, and Igor's tailnet preview host on any port.
-ALLOWED_ORIGINS = r"https://idvork\.in|http://localhost(:\d+)?|https://c-5004\.squeaker-teeth\.ts\.net(:\d+)?"
+# The Smilebox site (GitHub Pages), idvork.in, any localhost port, and Igor's tailnet preview host on any port.
+ALLOWED_ORIGINS = (
+    r"https://idvorkin-ai-tools\.github\.io|https://idvork\.in|http://localhost(:\d+)?"
+    r"|https://c-5004\.squeaker-teeth\.ts\.net(:\d+)?"
+)
 
 # (requests, window seconds) per client IP, per action.
 RATE_LIMITS = {
