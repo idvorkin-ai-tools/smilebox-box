@@ -87,8 +87,13 @@ function stubServer(images) {
   return { handler }
 }
 
-async function open(browser, url, server) {
+async function open(browser, url, server, storage = {}) {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 })
+  await ctx.addInitScript(storage => {
+    if (sessionStorage.getItem('__seeded')) return
+    sessionStorage.setItem('__seeded', '1')
+    for (const [k, v] of Object.entries(storage)) localStorage.setItem(k, v)
+  }, storage)
   const page = await ctx.newPage()
   page.on('dialog', d => {
     check(false, `unexpected dialog: ${d.message()}`)
@@ -149,6 +154,24 @@ async function open(browser, url, server) {
       await page.locator('#smile-admin').screenshot({ path: `${SHOT}-tiles.png` })
     }
     await ctx.close()
+  }
+
+  {
+    // A device that joined before flags existed sees the about card (with the flag wording) once more.
+    const old = JSON.stringify({ [BOX]: { join: JOIN, joined: true } })
+    const { page, ctx } = await open(browser, `${ORIGIN}/?box=${BOX}`, server, { 'smilebox.boxes': old })
+    await page.waitForTimeout(800)
+    check(await page.isVisible('#smile-about'), 'joined before flags: the about card shows again')
+    check((await page.textContent('#about-consent')).includes('flag'), 'joined before flags: it mentions the flag')
+    await page.click('#join-btn')
+    const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('smilebox.boxes')))
+    check(stored[BOX].consent === 2, 'after Join: this device has seen the current wording')
+    await ctx.close()
+    const now = JSON.stringify({ [BOX]: { join: JOIN, joined: true, consent: 2 } })
+    const again = await open(browser, `${ORIGIN}/?box=${BOX}`, server, { 'smilebox.boxes': now })
+    await again.page.waitForTimeout(800)
+    check(await again.page.isHidden('#smile-about'), 'joined under the current wording: straight in')
+    await again.ctx.close()
   }
 
   {

@@ -56,6 +56,6 @@ def load_countries(path: Path = DBIP_FILE) -> CountryLookup | None:
     """The lookup, or None if the file is missing or not the pinned one: smiles then get no flag."""
     try:
         return CountryLookup(path)
-    except (OSError, ValueError, maxminddb.InvalidDatabaseError) as e:
+    except Exception as e:  # missing, altered, truncated, bad gzip: flags off, never a dead server
         print(f"smilebox: country lookup off: {e}")
         return None

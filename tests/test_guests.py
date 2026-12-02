@@ -152,21 +152,62 @@ def test_a_co_manager_who_is_a_guest_elsewhere(gc: TestClient, clock: Clock) -> 
     owner = sign_in(gc, OWNER)
     managed = gc.post("/boxes", headers=owner).json()
     elsewhere = make_box(gc)
-    gc.patch(f"/boxes/{managed['box_id']}/managers", headers=owner, json={"email": HELPER, "role": "manager"})
     h = sign_in(gc, HELPER)
-    in_managed = add_as(gc, managed, h)
+    before = add_as(gc, managed, h)  # taken as a plain guest, before being made co-manager
+    gc.patch(f"/boxes/{managed['box_id']}/managers", headers=owner, json={"email": HELPER, "role": "manager"})
+    clock.t += 1
+    as_manager = add_as(gc, managed, h)  # their phone runs the box: not tagged (review finding 1)
     clock.t += 1
     in_elsewhere = add_as(gc, elsewhere, h)
-    # Both are theirs; the role comes only from `managers`.
-    assert {s["id"] for s in mine(gc, h)} == {in_managed["id"], in_elsewhere["id"]}
+    assert not as_manager["mine"] and in_elsewhere["mine"]
+    assert {s["id"] for s in mine(gc, h)} == {before["id"], in_elsewhere["id"]}
+    # The role comes only from `managers`; taking smiles elsewhere gives nothing there.
     assert gc.get(f"/boxes/{managed['box_id']}/smiles", headers=h).json()["role"] == "manager"
     assert gc.get(f"/boxes/{elsewhere['box_id']}/smiles", headers=h).status_code == 403
-    # Removed as co-manager: no say over the box, but their own smiles are still theirs to take back.
+    # Removed as co-manager: cut off from this box entirely, including smiles tagged to them here;
+    # their smiles in other boxes stay theirs.
     gc.patch(f"/boxes/{managed['box_id']}/managers", headers=owner, json={"email": HELPER, "role": None})
     assert gc.get(f"/boxes/{managed['box_id']}/smiles", headers=h).status_code == 403
-    assert gc.delete(f"/me/smiles/{managed['box_id']}/{in_managed['id']}", headers=h).status_code == 200
-    # The owner's account took no smiles: their "My smiles" doesn't show the helper's.
+    assert [s["id"] for s in mine(gc, h)] == [in_elsewhere["id"]]
+    assert gc.get(f"/me/smiles/{managed['box_id']}/{before['id']}", headers=h).status_code == 404
+    # The owner's own captures in their box aren't tagged either.
+    assert not add_as(gc, managed, owner)["mine"]
     assert mine(gc, owner) == []
+
+
+def test_removing_my_smile_doesnt_keep_the_box_alive(gc: TestClient, clock: Clock, tmp_path: Path) -> None:
+    box = make_box(gc)
+    g = sign_in(gc, GUEST)
+    smile = add_as(gc, box, g)
+    meta_path = tmp_path / "boxes" / box["box_id"] / "meta.json"
+    before = json.loads(meta_path.read_text())["last_activity"]
+    clock.t += 7200
+    assert gc.delete(f"/me/smiles/{box['box_id']}/{smile['id']}", headers=g).status_code == 200
+    assert json.loads(meta_path.read_text())["last_activity"] == before
+
+
+def test_one_account_from_many_ips_is_still_limited(tmp_path: Path, clock: Clock, fake: FakeSignIn) -> None:
+    limits = {**server.RATE_LIMITS, "mine": (2, 60), "my_list": (2, 60)}
+    app = server.create_app(
+        tmp_path, clock=clock, creator_secret=CREATOR, sign_in=fake, guest_salt=SALT, rate_limits=limits
+    )
+    box_client = TestClient(app, headers={"Origin": ORIGIN})
+    box = make_box(box_client)
+    g = sign_in(box_client, GUEST)
+    smile = add_as(box_client, box, g)
+    url = f"/me/smiles/{box['box_id']}/{smile['id']}"
+    codes = [
+        TestClient(app, headers={"Origin": ORIGIN}, client=(f"203.0.113.{i}", 1)).get(url, headers=g).status_code
+        for i in range(3)
+    ]
+    assert codes == [200, 200, 429]
+    codes = [
+        TestClient(app, headers={"Origin": ORIGIN}, client=(f"203.0.113.{i}", 1))
+        .get("/me/smiles", headers=g)
+        .status_code
+        for i in range(10, 13)
+    ]
+    assert codes == [200, 200, 429]
 
 
 def test_owner_moderation_and_box_deletion_still_win(gc: TestClient, clock: Clock) -> None:
@@ -226,7 +267,7 @@ def test_a_short_salt_is_refused(tmp_path: Path) -> None:
 
 
 def test_my_smiles_has_its_own_limits(tmp_path: Path, clock: Clock, fake: FakeSignIn) -> None:
-    limits = {**server.RATE_LIMITS, "mine": (2, 60), "me": (2, 60)}
+    limits = {**server.RATE_LIMITS, "mine": (2, 60), "my_list": (2, 60)}
     app = server.create_app(
         tmp_path, clock=clock, creator_secret=CREATOR, sign_in=fake, guest_salt=SALT, rate_limits=limits
     )

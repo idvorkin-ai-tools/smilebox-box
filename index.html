@@ -1462,7 +1462,10 @@ function saveJson(key, value) {
   } catch (e) {}
 }
 
-const boxKeys = loadJson('smilebox.boxes', {}) // { [boxId]: { join, owner, joined } }
+const boxKeys = loadJson('smilebox.boxes', {}) // { [boxId]: { join, owner, joined, consent } }
+// Bump when the about card's promise changes, so devices that joined under the old words see the
+// card once more. 2: smiles carry a country flag (2026-12-02).
+const CONSENT_VERSION = 2
 let creatorKey = loadJson('smilebox.creator', '')
 // Keys a link brought that the server hasn't vouched for yet. Box ids aren't secret, so a link
 // must not overwrite a working key, and a key claiming to be the owner's must not skip the about
@@ -2471,7 +2474,7 @@ document.getElementById('admin-rotate').addEventListener('click', async () => {
   try {
     const { join_key } = await (await boxApi(`/boxes/${share.id}/join-key`, { method: 'POST' })).json()
     share.join = join_key
-    boxKeys[share.id] = { ...(boxKeys[share.id] || {}), join: join_key, joined: true }
+    boxKeys[share.id] = { ...(boxKeys[share.id] || {}), join: join_key, joined: true, consent: CONSENT_VERSION }
     saveJson('smilebox.boxes', boxKeys)
     renderShare()
     renderAdmin()
@@ -2523,7 +2526,7 @@ document.getElementById('make-box-btn').addEventListener('click', async e => {
     // A signed-in creator account makes boxes it owns by account; the creator key is the break-glass way.
     const res = await boxApi('/boxes', { method: 'POST', key: '', headers: creatorKey ? { 'X-Creator-Key': creatorKey } : {} })
     const box = await res.json()
-    boxKeys[box.box_id] = { join: box.join_key, owner: box.owner_key, joined: true }
+    boxKeys[box.box_id] = { join: box.join_key, owner: box.owner_key, joined: true, consent: CONSENT_VERSION }
     saveJson('smilebox.boxes', boxKeys)
     track('box_created')
     history.replaceState(null, '', `${location.pathname}?box=${box.box_id}`)
@@ -2884,6 +2887,7 @@ function showAbout(id) {
     sharedAutoOk = true
     track('join', boxKind(id))
     boxKeys[id].joined = true
+    boxKeys[id].consent = CONSENT_VERSION
     saveJson('smilebox.boxes', boxKeys)
     document.getElementById('smile-about').hidden = true
     enterShared(id).catch(onShareError)
@@ -3070,7 +3074,7 @@ startBox().then(async () => {
   } else if (linkedBox && !entry) {
     history.replaceState(null, '', LOCAL_URL())
     setNote("This box link doesn't open a box. The box may be gone, or its link replaced. Ask whoever shared it for a new link.")
-  } else if (entry && !entry.owner && !entry.joined) {
+  } else if (entry && !entry.owner && (!entry.joined || (entry.consent || 1) < CONSENT_VERSION)) {
     showAbout(linkedBox)
     return
   } else if (entry) {

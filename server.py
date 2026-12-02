@@ -93,8 +93,9 @@ RATE_LIMITS = {
     "auth": (20, 3600),  # sign-in calls: each one costs a Neon round trip, a code costs an email
     "code_email": (3, 900),  # codes sent to one address, so the server can't be used to spam someone
     "code_all": (200, 3600),  # codes sent in all: +tags and Gmail dots make "one address" many
-    "me": (30, 60),  # /me and /me/smiles read every box's meta.json
-    "mine": (300, 60),  # a signed-in guest's own smiles: thumbnails and removes
+    "me": (30, 60),  # /me reads every box's meta.json
+    "my_list": (30, 60),  # /me/smiles reads every box's meta.json too; per IP and per account
+    "mine": (300, 60),  # a signed-in guest's own smiles: thumbnails and removes; per IP and per account
 }
 
 BOX_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16}$")
@@ -523,7 +524,10 @@ def create_app(
             undo_token = secrets.token_urlsafe(24)
             (box_dir(box_id) / f"{smile_id}.undo").write_text(_hash(undo_token))
             entry = {"country": code} if code else {}
-            if email and guest_salt:
+            # Someone who manages this box doesn't need its smiles in "My smiles" (they can delete
+            # any of them), and tagging them would let a device they run as a kiosk keep every
+            # guest's face after they are removed (security review 2026-12-02, finding 1).
+            if email and guest_salt and email not in meta.get("managers", {}):
                 entry["guest"] = guest_tag(box_id, email)
             if entry:
                 meta.setdefault("smiles", {})[smile_id] = entry
@@ -663,6 +667,14 @@ def create_app(
             managers: dict[str, str] = dict(meta.get("managers", {}))
             if role is None:
                 managers.pop(email, None)
+                # Whatever this account took here stops being theirs: a removed co-manager may have
+                # run the box signed in on their phone before being added, tagging other people's
+                # faces. Removing them and making a new join link must cut them off entirely.
+                tag = guest_tag(box_id, email) if guest_salt else None
+                for entry in meta.get("smiles", {}).values():
+                    if tag and entry.get("guest") == tag:
+                        del entry["guest"]
+                meta["smiles"] = {i: e for i, e in meta.get("smiles", {}).items() if e}
             else:
                 if email not in managers and len(managers) >= MAX_MANAGERS:
                     raise HTTPException(409, f"A box can have at most {MAX_MANAGERS} people managing it.")
@@ -840,6 +852,8 @@ def create_app(
             limit(request, "denied")
             raise HTTPException(404, "no such smile")
         limit(request, "mine")
+        if not limiter.allow("account:" + email, "mine"):  # one session from many IPs
+            raise HTTPException(429, "slow down")
         return meta, path
 
     @app.get("/me/smiles")
@@ -847,7 +861,9 @@ def create_app(
         """The smiles this account took while signed in, in every box, newest first."""
         need_guests()
         email = signed_in(request)
-        limit(request, "me")
+        limit(request, "my_list")
+        if not limiter.allow("account:" + email, "my_list"):  # one session from many IPs
+            raise HTTPException(429, "slow down")
         found = []
         now = clock()
         # Lock-free like /me (meta.json is replaced atomically); expired boxes are left to the sweep.
@@ -886,7 +902,8 @@ def create_app(
         with lock:
             meta, _ = own_smile(request, box_id, smile_id)
             remove_smile(box_id, meta, smile_id)
-            touch(box_id, meta, force=True)
+            # No last_activity bump: someone without a key mustn't be able to keep a box alive.
+            write_meta(box_id, meta)
             on_write()
         return {"deleted": smile_id}
 
