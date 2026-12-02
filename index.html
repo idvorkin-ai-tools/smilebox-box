@@ -10,7 +10,7 @@
 <meta name="theme-color" content="#17131f">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23221d33'/%3E%3Cpath d='M14 24 Q32 58 50 24' fill='none' stroke='%23ffc83d' stroke-width='7' stroke-linecap='round'/%3E%3C/svg%3E">
 <style>
-/* The page around the app. No analytics, no trackers. */
+/* The page around the app. Anonymous usage counts only (see UMAMI_WEBSITE_ID), no trackers. */
 :root {
   color-scheme: dark;
 }
@@ -873,6 +873,45 @@ const BOX_ID_RE = /^[A-Za-z0-9_-]{16}$/
 const DEFAULT_BOX = { id: 'NtEquRJ9fJYt1MpW', join: 'P4pgtpND1cUuc0yc6nkyorxj3kn2-3hM' }
 // ---- END SHARED SMILEBOX ----
 
+// ---- USAGE COUNTS (Umami Cloud) ----
+// Paste the Umami website ID here to turn on anonymous, cookieless usage counts. Empty loads nothing.
+const UMAMI_WEBSITE_ID = ''
+// What Umami may see: the page path (never ?box= or #keys), the referring site's origin, and
+// the events below with a box kind of shared/private/local. Never a box id, key or face.
+const UMAMI_EVENTS = new Set(['join', 'smile', 'undo', 'box_created'])
+const UMAMI_BOX_KINDS = new Set(['shared', 'private', 'local'])
+window.smileboxUmamiBeforeSend = (type, payload) => {
+  if (type !== 'event' || (payload.name && !UMAMI_EVENTS.has(payload.name))) return false
+  const clean = { ...payload, url: location.pathname, referrer: '', title: 'Smilebox' }
+  try {
+    if (payload.referrer) clean.referrer = new URL(payload.referrer, location.href).origin
+  } catch (e) {}
+  if (clean.referrer === location.origin) clean.referrer = ''
+  const box = payload.data && payload.data.box
+  clean.data = UMAMI_BOX_KINDS.has(box) ? { box } : undefined
+  return clean
+}
+if (UMAMI_WEBSITE_ID) {
+  const s = document.createElement('script')
+  s.defer = true
+  s.src = 'vendor/umami.js' // vendored from cloud.umami.is; posts to gateway.umami.is
+  Object.assign(s.dataset, {
+    websiteId: UMAMI_WEBSITE_ID,
+    excludeHash: 'true',
+    excludeSearch: 'true',
+    doNotTrack: 'true',
+    beforeSend: 'smileboxUmamiBeforeSend',
+  })
+  document.head.appendChild(s)
+}
+function track(name, box) {
+  try {
+    window.umami?.track(name, box ? { box } : undefined)
+  } catch (e) {}
+}
+const boxKind = id => (id === DEFAULT_BOX.id ? 'shared' : 'private')
+// ---- END USAGE COUNTS ----
+
 function loadJson(key, fallback) {
   try {
     const v = localStorage.getItem(key)
@@ -1190,8 +1229,10 @@ async function captureSmile() {
   if (!blob) return
   if (share) {
     if (!(await uploadSmile(blob))) return
+    track('smile', boxKind(share.id))
   } else {
     await addSmile(blob)
+    track('smile', 'local')
   }
   loopPos = 0 // the newest smile is first in the loop
   const box = document.getElementById('smile-box')
@@ -1480,6 +1521,7 @@ document.getElementById('undo-btn').addEventListener('click', async () => {
   clearUndo()
   try {
     await boxApi(`/boxes/${share.id}/smiles/${id}/undo`, { method: 'DELETE', headers: { 'X-Undo-Token': token } })
+    track('undo', boxKind(share.id))
     toast('Your smile is out of the box.', 2500)
   } catch (e) {
     toast(e.status === 403 ? 'Too late to remove it. The box owner can still delete it.' : "Your smile wasn't removed. Try again.")
@@ -1720,6 +1762,7 @@ document.getElementById('make-box-btn').addEventListener('click', async e => {
     const box = await res.json()
     boxKeys[box.box_id] = { join: box.join_key, owner: box.owner_key, joined: true }
     saveJson('smilebox.boxes', boxKeys)
+    track('box_created')
     history.replaceState(null, '', `${location.pathname}?box=${box.box_id}`)
     await enterShared(box.box_id)
     document.getElementById('smile-share').scrollIntoView({ behavior: 'smooth', block: 'center' })
@@ -1750,6 +1793,7 @@ function showAbout(id) {
   document.getElementById('smile-box').scrollIntoView({ block: 'center' })
   document.getElementById('join-btn').onclick = () => {
     sharedAutoOk = true
+    track('join', boxKind(id))
     boxKeys[id].joined = true
     saveJson('smilebox.boxes', boxKeys)
     document.getElementById('smile-about').hidden = true

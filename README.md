@@ -6,6 +6,8 @@ Shared storage for [Smilebox](https://idvork.in/smilebox): a box that captures s
 
 The shared box's id and join key live in the `DEFAULT_BOX` block in `index.html`. If the owner makes a new join link, paste its `k` there and commit.
 
+Usage counts (anonymous, cookieless, via Umami Cloud) are off until the Umami website ID is pasted into `const UMAMI_WEBSITE_ID = ''` in `index.html`. No faces, keys or box ids are sent; see [SECURITY.md](SECURITY.md).
+
 This repo holds both halves: the page (`index.html`, served by GitHub Pages) and the server (one FastAPI file on [Modal](https://modal.com)).
 
 - Site: https://idvorkin-ai-tools.github.io/smilebox-box/
@@ -31,6 +33,7 @@ This repo holds both halves: the page (`index.html`, served by GitHub Pages) and
 | `tests/test_server.py` | API tests against a FastAPI `TestClient` and a temp directory                     |
 | `tests/test_types.py`  | Runs `ty check` over the repo, so the test run fails on a type error             |
 | `tests/e2e_browser.cjs` | Two-phone browser test of the live server through the Smilebox page (Playwright, fake camera) |
+| `tests/umami_browser.cjs` | Usage counts: no Umami script while `UMAMI_WEBSITE_ID` is empty, and with it set no box id or key reaches Umami (Playwright, all network stubbed) |
 
 ## Run the tests
 
@@ -51,7 +54,7 @@ MODAL_IMAGE_BUILDER_VERSION=2025.06 uvx modal deploy modal_app.py
 
 The creator unlocks "Make a shared box" on a device by opening `https://idvorkin-ai-tools.github.io/smilebox-box/?local=1#creator=<secret>` once (the button lives in the local box).
 
-Preview the page locally with `python3 -m http.server 4613` and open `http://localhost:4613/` (localhost is in the server's CORS list). The e2e test: `PAGE=http://localhost:4613/ CLIP=<face>.y4m NODE_PATH=<dir with playwright>/node_modules node tests/e2e_browser.cjs`; it never uploads to the shared Smilebox (its upload is blocked, and the owner view is mocked).
+Preview the page locally with `python3 -m http.server 4613` and open `http://localhost:4613/` (localhost is in the server's CORS list). The usage-count test: `NODE_PATH=<dir with playwright>/node_modules node tests/umami_browser.cjs`. The e2e test: `PAGE=http://localhost:4613/ CLIP=<face>.y4m NODE_PATH=<dir with playwright>/node_modules node tests/e2e_browser.cjs`; it never uploads to the shared Smilebox (its upload is blocked, and the owner view is mocked).
 
 ## API
 

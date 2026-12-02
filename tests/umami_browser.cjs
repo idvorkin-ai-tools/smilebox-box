@@ -1,0 +1,85 @@
+// Usage counts (Umami) never see a box id or key. Self-contained: the page is served from this
+// checkout through Playwright routes, the box server and Umami's gateway are stubbed, nothing leaves.
+// usage: NODE_PATH=<dir with playwright>/node_modules node tests/umami_browser.cjs
+const { chromium } = require('playwright')
+const fs = require('fs')
+const path = require('path')
+const ROOT = path.resolve(__dirname, '..')
+const ORIGIN = 'https://smilebox.test'
+const API = 'https://idvorkin--smilebox.us-east.modal.run'
+const GATEWAY = 'https://gateway.umami.is'
+const BOX = 'AbCdEfGhIjKlMnOp'
+const KEY = 'secret-join-key-xyz'
+const OWNER = 'secret-owner-key-xyz'
+let failures = 0
+const check = (ok, msg) => { console.log((ok ? 'PASS ' : 'FAIL ') + msg); if (!ok) failures++ }
+
+const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8')
+const ID_LINE = /const UMAMI_WEBSITE_ID = '[^']*'/
+if (!ID_LINE.test(html)) throw new Error('UMAMI_WEBSITE_ID line not found in index.html')
+
+async function open(browser, websiteId, url) {
+  const ctx = await browser.newContext()
+  const page = await ctx.newPage()
+  const sent = [] // bodies posted to Umami
+  const requested = []
+  page.on('request', r => requested.push(r.url()))
+  await page.route(`${ORIGIN}/**`, route => {
+    const p = new URL(route.request().url()).pathname
+    if (p === '/' || p === '/index.html') {
+      return route.fulfill({ contentType: 'text/html', body: html.replace(ID_LINE, `const UMAMI_WEBSITE_ID = '${websiteId}'`) })
+    }
+    const file = path.join(ROOT, p)
+    if (file.startsWith(ROOT) && fs.existsSync(file)) return route.fulfill({ path: file })
+    return route.fulfill({ status: 404, body: '' })
+  })
+  await page.route(`${API}/**`, route => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ role: 'member', smiles: [], settings: {} }) }))
+  await page.route(`${GATEWAY}/**`, route => {
+    sent.push(route.request().postData() || '')
+    return route.fulfill({ contentType: 'application/json', body: '{}' })
+  })
+  await page.route(/googleapis|github\.com|jsdelivr|fonts\./, route => route.abort())
+  await page.goto(url)
+  return { page, sent, requested, ctx }
+}
+
+;(async () => {
+  const browser = await chromium.launch()
+  const link = `${ORIGIN}/?box=${BOX}#k=${KEY}&owner=${OWNER}`
+
+  {
+    const { page, requested, ctx } = await open(browser, '', link)
+    await page.waitForTimeout(1500)
+    check(!requested.some(u => /umami/.test(u)), 'UMAMI_WEBSITE_ID empty: no umami script and nothing sent to Umami')
+    check(await page.evaluate(() => !document.querySelector('script[src*="umami"]') && !window.umami), 'UMAMI_WEBSITE_ID empty: window.umami undefined')
+    await ctx.close()
+  }
+
+  {
+    const { page, sent, requested, ctx } = await open(browser, 'test-website-id', link)
+    await page.waitForFunction(() => window.umami, null, { timeout: 10000 })
+    await page.waitForTimeout(800) // the pageview
+    await page.evaluate(() => {
+      track('smile', 'shared')
+      window.umami.track('smile', { box: 'AbCdEfGhIjKlMnOp', id: 'AbCdEfGhIjKlMnOp' }) // a careless call
+      window.umami.track('something_else', { k: 'secret-join-key-xyz' })
+    })
+    await page.waitForTimeout(800)
+    check(requested.some(u => u === `${ORIGIN}/vendor/umami.js`), 'UMAMI_WEBSITE_ID set: vendor/umami.js loaded')
+    const payloads = sent.map(b => JSON.parse(b).payload)
+    const pageview = payloads.find(p => !p.name)
+    check(pageview && pageview.url === '/', `pageview url is the bare path (${pageview && pageview.url})`)
+    check(payloads.every(p => !/[?#]/.test(p.url || '') && !/[?#]/.test(p.referrer || '')), 'no payload url or referrer carries a query or fragment')
+    const all = sent.join('\n')
+    check(![BOX, KEY, OWNER, 'secret'].some(s => all.includes(s)), 'no box id or key anywhere in what Umami got')
+    const events = payloads.filter(p => p.name)
+    check(events.length === 2 && events.every(e => e.name === 'smile'), `only allowed events are sent (${events.map(e => e.name).join(', ')})`)
+    check(JSON.stringify(events[0].data) === '{"box":"shared"}', 'smile event carries box kind only')
+    check(events[1] && events[1].data === undefined, 'a non-kind box prop is dropped')
+    await ctx.close()
+  }
+
+  await browser.close()
+  console.log(failures ? `${failures} FAILED` : 'all passed')
+  process.exit(failures ? 1 : 0)
+})().catch(e => { console.error(e); process.exit(1) })
