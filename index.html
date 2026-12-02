@@ -453,7 +453,7 @@ main {
   pointer-events: none;
 }
 
-#capture-side > *,
+#capture-side > :not(.sb-capture-row),
 .sb-capture-row > * {
   pointer-events: auto;
 }
@@ -1713,7 +1713,7 @@ async function captureSmile(auto = false) {
   try {
     await captureAndStore(auto)
   } finally {
-    noticePending = false // shown by now, or the capture failed: either way auto capture may go on
+    if (auto) noticePending = false // shown by now, or the capture failed: auto capture may go on
   }
 }
 
