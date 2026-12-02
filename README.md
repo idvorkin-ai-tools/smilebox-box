@@ -30,10 +30,13 @@ This repo holds both halves: the page (`index.html`, served by GitHub Pages) and
 | `index.html`           | The whole app: camera and smile detection (MediaPipe, on the phone), the loop, local and shared boxes, about card, QR, owner view |
 | `server.py`            | The whole API: storage, keys, sessions, co-managers, limits, CORS. No Modal import. |
 | `neon_auth.py`         | Sign-in relayed to Neon Auth (email code, Google) and JWT verification against Neon's JWKS |
+| `geo.py`               | IP address to country, offline, from the pinned DB-IP Country Lite file (`vendor/dbip-country-lite-2026-12.mmdb.gz`, CC BY 4.0) |
 | `modal_app.py`         | Deploys `server.py` on one Modal container with a Volume, plus a daily expiry job |
 | `tests/test_server.py` | API tests against a FastAPI `TestClient` and a temp directory                     |
 | `tests/test_types.py`  | Runs `ty check` over the repo, so the test run fails on a type error             |
 | `tests/e2e_browser.cjs` | Two-phone browser test of the live server through the Smilebox page (Playwright, fake camera) |
+| `tests/test_geo.py`    | The country lookup, the pinned file's hashes, and that only the ISO code (never the IP) is stored |
+| `tests/flags_browser.cjs` | Flags on the looping smile and the owner's tiles, none for a smile without a country, a bad code never rendered (Playwright, API stubbed) |
 | `tests/test_auth.py`   | JWT verification (local Ed25519 key), the Neon relay (fake HTTP) and the sign-in, session and co-manager routes |
 | `tests/auth_browser.cjs` | The page's sign-in: email code, Google return and its nonce, co-manager view, "Link to my account", and the "Loading smiles" state on a slow server (Playwright, API stubbed) |
 | `analytics/umami_modal.py` | The self-hosted Umami (official `ghcr.io/umami-software/umami:3.5.0` image) on Modal, app `smilebox-umami` |
@@ -62,6 +65,8 @@ MODAL_IMAGE_BUILDER_VERSION=2025.06 uvx modal deploy modal_app.py
 
 Sign-in uses Neon Auth on the Neon project's `production` branch (`NEON_AUTH_URL` in `server.py`). The branch must list the API (`https://idvorkin--smilebox.us-east.modal.run`) as a trusted domain and have email-and-password sign-up off; see [docs/design.md](docs/design.md#signing-in-owners-and-co-managers).
 
+After a deploy, `curl https://idvorkin--smilebox.us-east.modal.run/health` should answer `"geo": true` (the DB-IP file loaded and matched its pinned hash); then one upload from a phone should show its flag. To update the DB-IP file, follow the steps at the top of `geo.py`.
+
 The creator account sees "Make a shared box" once signed in. Break-glass: the creator unlocks it on a device by opening `https://idvorkin-ai-tools.github.io/smilebox-box/?local=1#creator=<secret>` once (the button lives in the local box).
 
 Usage counts (Umami on Modal, data on Neon). Needs the Neon CLI signed in; run in `analytics/`:
@@ -74,7 +79,7 @@ MODAL_IMAGE_BUILDER_VERSION=2025.06 uvx modal deploy umami_modal.py
 
 The Umami image is Alpine, so the Modal image adds Alpine's own Python. It scales to zero; a cold start (start script, migration check, Neon wake) takes 20 to 30 seconds (a minute on the first deploy), and the tracker's request waits for it. To bump Umami, change `UMAMI_IMAGE`, redeploy, and diff the server's `/script.js` against `vendor/umami.js` (payload and `/api/send` must still match).
 
-The sign-in browser test: `NODE_PATH=<dir with playwright>/node_modules node tests/auth_browser.cjs`. Preview the page locally with `python3 -m http.server 4613` and open `http://localhost:4613/` (localhost is in the server's CORS list). The usage-count test: `NODE_PATH=<dir with playwright>/node_modules node tests/umami_browser.cjs`. The capture test: `NODE_PATH=<dir with playwright>/node_modules node tests/capture_browser.cjs [screenshot.png]`. The e2e test: `PAGE=http://localhost:4613/ CLIP=<face>.y4m NODE_PATH=<dir with playwright>/node_modules node tests/e2e_browser.cjs`; it never uploads to the shared Smilebox (its upload is blocked, and the owner view is mocked).
+The sign-in browser test: `NODE_PATH=<dir with playwright>/node_modules node tests/auth_browser.cjs`. Preview the page locally with `python3 -m http.server 4613` and open `http://localhost:4613/` (localhost is in the server's CORS list). The usage-count test: `NODE_PATH=<dir with playwright>/node_modules node tests/umami_browser.cjs`. The capture test: `NODE_PATH=<dir with playwright>/node_modules node tests/capture_browser.cjs [screenshot.png]`. The flags test: `NODE_PATH=<dir with playwright>/node_modules node tests/flags_browser.cjs [shot-prefix]`. The e2e test: `PAGE=http://localhost:4613/ CLIP=<face>.y4m NODE_PATH=<dir with playwright>/node_modules node tests/e2e_browser.cjs`; it never uploads to the shared Smilebox (its upload is blocked, and the owner view is mocked).
 
 ## API
 
@@ -83,8 +88,8 @@ Every box call sends its key in the `X-Box-Key` header: the join key (view and a
 | Method and path                      | Who                            | Does                                                                                     |
 | ------------------------------------ | ------------------------------ | ---------------------------------------------------------------------------------------- |
 | `POST /boxes`                        | creator (`X-Creator-Key`, or a creator account's `X-Session`) | Makes a box; returns `box_id`, `join_key`, `owner_key`. Made by the account, it is also owned by it |
-| `GET /boxes/{id}/smiles`             | member, manager or owner       | Lists smile ids (newest first), your role (`member`, `manager`, `owner`), the cap and when the box expires; owners also get `managers` |
-| `POST /boxes/{id}/smiles`            | member or owner                | Adds a JPEG (body is the image, at most 200 KB)                                          |
+| `GET /boxes/{id}/smiles`             | member, manager or owner       | Lists smiles (newest first: `id`, `created`, and `country` when known), your role (`member`, `manager`, `owner`), the cap and when the box expires; owners also get `managers` |
+| `POST /boxes/{id}/smiles`            | member or owner                | Adds a JPEG (body is the image, at most 200 KB); the server notes the uploader's country from their IP (the code only) |
 | `GET /boxes/{id}/smiles/{smile}`     | member or owner                | The image                                                                                |
 | `DELETE /boxes/{id}/smiles/{smile}`  | owner or manager               | Deletes one smile                                                                        |
 | `DELETE /boxes/{id}/smiles/{smile}/undo` | the uploader (box key + `X-Undo-Token`) | "Remove my smile": within an hour of the upload, with the single-use token the upload returned |

@@ -15,6 +15,9 @@ if TYPE_CHECKING:
     from fastapi import FastAPI
 
 app = modal.App("smilebox")
+# The offline IP -> country database (DB-IP Country Lite, CC BY 4.0). Must be the file geo.py pins.
+DBIP_LOCAL = Path(__file__).resolve().parent / "vendor" / "dbip-country-lite-2026-12.mmdb.gz"
+DBIP_REMOTE = f"/geo/{DBIP_LOCAL.name}"
 volume = modal.Volume.from_name("smilebox-data", create_if_missing=True)
 image = (
     modal.Image.debian_slim(python_version="3.12")
@@ -26,8 +29,11 @@ image = (
         # Verifies Neon Auth's EdDSA JWTs. Pinned to uv.lock.
         "pyjwt[crypto]==2.15.1",
         "cryptography==50.0.2",
+        # Reads the DB-IP country file. Pinned to uv.lock.
+        "maxminddb==3.3.0",
     )
-    .add_local_python_source("server", "neon_auth")
+    .add_local_file(DBIP_LOCAL, DBIP_REMOTE)
+    .add_local_python_source("server", "neon_auth", "geo")
 )
 DATA = "/data"
 
@@ -48,6 +54,7 @@ DATA = "/data"
 def web() -> "FastAPI":
     import os
 
+    from geo import load_countries
     from neon_auth import NeonAuth
     from server import API_URL, NEON_AUTH_URL, PERMANENT_BOXES, create_app, creator_emails_from_env
 
@@ -59,6 +66,7 @@ def web() -> "FastAPI":
         permanent_boxes=PERMANENT_BOXES,
         sign_in=NeonAuth(NEON_AUTH_URL, origin=API_URL),
         creator_emails=creator_emails_from_env(),
+        country_of=load_countries(Path(DBIP_REMOTE)),
     )
 
 

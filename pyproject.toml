@@ -6,6 +6,7 @@ requires-python = ">=3.11"
 dependencies = [
     "cryptography>=46,<51",
     "fastapi>=0.115",
+    "maxminddb>=2.6",
     "pillow>=11",
     "pyjwt[crypto]>=2.10",
 ]

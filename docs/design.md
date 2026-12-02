@@ -56,10 +56,13 @@ Who manages a box is a `managers` map (`email → owner|manager`, at most 20) in
 One Modal Volume, `smilebox-data`:
 
 ```
-boxes/<box_id>/meta.json          {join_hash, owner_hash, created, last_activity, max_smiles, when_full, managers}
+boxes/<box_id>/meta.json          {join_hash, owner_hash, created, last_activity, max_smiles, when_full, managers,
+                                   smiles: {smile_id: {country}}}   only smiles that have something to note
 boxes/<box_id>/<smile_id>.jpg     smile_id = <13-digit ms timestamp>-<6 hex>, so names sort newest-last
 auth/sessions.json                {sha256(session): {email, created, expires}}
 ```
+
+**Country flags.** At upload the server looks the client IP up in DB-IP Country Lite (`geo.py`; the file ships in the Modal image, so nothing leaves the server) and keeps only the ISO code, in `meta.json` beside the smile id. Keeping it in `meta.json` rather than a file per smile means the list every member polls stays one file read. `remove_smile` drops the entry, so every way a smile goes (owner delete, undo, drop-oldest) takes its country too; deleting or expiring a box removes the whole directory.
 
 The web function runs with `max_containers=1`: one process owns the Volume, so a single lock serialises writes and the in-memory rate limiter sees every request. The Volume is committed after every write. Ids are checked against strict regexes before they touch a path.
 
@@ -102,6 +105,7 @@ The counts live in memory and reset whenever the container restarts (it scales t
 
 - Scripts are vendored under `vendor/` (MediaPipe Tasks Vision 1.2.3, qrcode-generator 1.4.4), so the page runs no third-party code it doesn't carry itself. That includes the Umami tracker (`vendor/umami.js`), which sends anonymous usage counts with no box ids or keys to Igor's self-hosted Umami on Modal (data on Neon); see [SECURITY.md](../SECURITY.md).
 - `?box=<id>#k=<join>` on a new device opens the **about card**: a line about Smilebox, the consent line ("Your smile will be shared with everyone who has this box's link") and "Join the box". The camera starts only after that tap. "Not now" drops back to the local, on-device box. Only a key the server confirms as the owner's skips the card; a link's keys are stored by the role the server gives them. Auto capture stays off in someone else's box until a tap on this visit.
+- A smile with a country shows its flag (a regional-indicator emoji built from the code, after checking it is two capital letters) under the count on the looping smile and in the corner of each owner tile. The footer credits DB-IP.
 - Images can't be `<img src>` URLs (they need the key header), so the page fetches each one as a blob, a smile ahead of the loop, and polls the list every 8 seconds while the tab is visible.
 - After a capture in a shared box the guest sees "Remove my smile" counting down from 10 (`undo_seconds`) and the line "Added. Others can see it." The upload returned a single-use undo token; the server accepts it with the box key for an hour (`undo_window_seconds`) plus 5 s grace, for that one smile. The page keeps the tokens in the tab's sessionStorage and lists the tab's smiles under "Your smiles this visit", each with "Remove", until they expire. Against a server that doesn't send `undo_window_seconds` the list stays hidden.
 - The first auto capture in a shared box on a device shows a notice on the capture side instead of the line: "Your smile was added to this Smilebox. Everyone with the box's link can see it.", with "Remove my smile (N)" and "Got it". Auto capture pauses from the capture until the notice goes ("Got it", the remove, or the 10 s running out), so a second smile can't go in unseen. `smilebox.autoNoticeSeen` in localStorage keeps it to once per device.
