@@ -8,6 +8,14 @@ The page lives in the blog ([`_td/smilebox.md`](https://github.com/idvorkin/idvo
 - How it works: [docs/design.md](docs/design.md)
 - Threat model and how to report a problem: [SECURITY.md](SECURITY.md)
 
+## What it looks like
+
+| Scan the QR | Share card | Owner view |
+| --- | --- | --- |
+| ![about card](docs/screenshots/about.jpg) | ![share card](docs/screenshots/share.jpg) | ![owner view](docs/screenshots/admin.jpg) |
+
+(Phone screenshots at 390 px from the end-to-end test; the face is a generated sample, and the box in them is deleted.)
+
 ## Files
 
 | File                   | What it is                                                                        |
