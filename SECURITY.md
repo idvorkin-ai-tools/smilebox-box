@@ -75,7 +75,7 @@ Anyone with access to the Modal workspace can read the Volume, which means every
 - **The creator key stays in localStorage** so Igor unlocks a phone once. Storing it per session would be safer and more tedious.
 - **Anyone with the join link is a member.** A forwarded link or a photo of the QR works for whoever has it. Mitigation: the owner's "New join link", and keeping boxes small and short-lived.
 - **Members can download smiles.** Nothing technical stops a member saving the photos they can see; deleting a smile removes it from the server, not from anyone's device.
-- **A guest can't delete their own smile** (only the owner can), and **the owner key can't be rotated**: a leaked owner link means deleting the box.
+- **A guest can take back a smile only in the first 10 seconds.** The upload returns a single-use undo token (stored only as a hash next to the smile, kept only in the page's memory) that removes that one smile within 10 s plus 5 s grace, with the box key; after that only the owner can delete it. **The owner key can't be rotated**: a leaked owner link means deleting the box.
 - **Owner key loss.** The owner key lives in the creating device's localStorage (and wherever the owner pasted the owner link). There is no recovery; an unmanaged box still expires.
 - **Rate limits are in memory, so they are weak.** The container scales to zero after 5 idle minutes and every restart or deploy resets the counts. Someone with many IPs can also spread requests out.
 - **No content moderation** beyond the owner's delete button.

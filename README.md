@@ -59,6 +59,7 @@ Every box call sends its key in the `X-Box-Key` header: the join key (view and a
 | `POST /boxes/{id}/smiles`            | member or owner                | Adds a JPEG (body is the image, at most 200 KB)                                          |
 | `GET /boxes/{id}/smiles/{smile}`     | member or owner                | The image                                                                                |
 | `DELETE /boxes/{id}/smiles/{smile}`  | owner                          | Deletes one smile                                                                        |
+| `DELETE /boxes/{id}/smiles/{smile}/undo` | the uploader (box key + `X-Undo-Token`) | "Remove my smile": within 10 s of the upload, with the single-use token the upload returned |
 | `PATCH /boxes/{id}`                  | owner                          | Sets `max_smiles` (1 to 500, default 100) and `when_full` (`reject` or `drop_oldest`)    |
 | `POST /boxes/{id}/join-key`          | owner                          | New join key; the old one stops working                                                  |
 | `DELETE /boxes/{id}`                 | owner                          | Deletes the box and every smile in it                                                    |

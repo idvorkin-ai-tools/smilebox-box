@@ -89,6 +89,17 @@ let cleanup = null // the box this run made; deleted below if the run dies befor
   await B.waitForTimeout(2000)
   await B.screenshot({ path: `${DIR}/s5_member_box.png` })
 
+  // "Remove my smile": B captures again, taps Remove within 10 s, and the smile is gone for everyone.
+  await capture(B)
+  await B.waitForFunction(() => share.smiles.length === 3 && !document.getElementById('undo-btn').hidden, null, { timeout: 20000 })
+  check(/Remove my smile \(\d+\)/.test(await B.textContent('#undo-btn')), 'B sees "Remove my smile" with a countdown')
+  await B.screenshot({ path: `${DIR}/s5b_undo.png` })
+  const removedId = await B.evaluate(() => undo.id)
+  await B.locator('#undo-btn').click()
+  await B.waitForFunction(id => !share.smiles.some(s => s.id === id) && share.smiles.length === 2, removedId, { timeout: 15000 })
+  await A.waitForFunction(id => share.smiles.length === 2 && !share.smiles.some(s => s.id === id), removedId, { timeout: 20000 })
+  check(await B.locator('#undo-btn').isHidden(), "B removed their smile; it's gone for A too and the button is hidden")
+
   // A join key dressed up as an owner key (#owner=<join key>) must still show the about card,
   // and must not be stored as an owner key.
   const C = await newUser(browser, 'C')

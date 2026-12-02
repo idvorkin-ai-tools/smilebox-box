@@ -65,6 +65,9 @@ BOX_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16}$")
 SMILE_ID_RE = re.compile(r"^\d{13}-[0-9a-f]{6}$")
 KEY_HEADER = "X-Box-Key"
 CREATOR_HEADER = "X-Creator-Key"
+UNDO_HEADER = "X-Undo-Token"
+UNDO_SECONDS = 10  # the guest's "Remove my smile" window
+UNDO_GRACE_SECONDS = 5  # network lag between the tap and the server
 
 
 def _hash(secret: str) -> str:
@@ -178,7 +181,7 @@ def create_app(
         CORSMiddleware,
         allow_origin_regex=ALLOWED_ORIGINS,
         allow_methods=["GET", "POST", "PATCH", "DELETE"],
-        allow_headers=[KEY_HEADER, CREATOR_HEADER, "Content-Type"],
+        allow_headers=[KEY_HEADER, CREATOR_HEADER, UNDO_HEADER, "Content-Type"],
         max_age=600,
     )
 
@@ -348,12 +351,25 @@ def create_app(
                 if settings(meta)["when_full"] != "drop_oldest":
                     raise HTTPException(409, f"This box is full ({cap} smiles).")
                 for old in ids[cap - 1 :]:
-                    (box_dir(box_id) / f"{old}.jpg").unlink(missing_ok=True)
+                    remove_smile(box_id, old)
             smile_id = f"{int(clock() * 1000):013d}-{secrets.token_hex(3)}"
             (box_dir(box_id) / f"{smile_id}.jpg").write_bytes(jpeg)
+            # A single-use token that lets whoever uploaded this smile take it back for a few
+            # seconds. Only its hash is stored, next to the smile; it opens nothing else.
+            undo_token = secrets.token_urlsafe(24)
+            (box_dir(box_id) / f"{smile_id}.undo").write_text(_hash(undo_token))
             touch(box_id, meta, force=True)
             on_write()
-        return {"id": smile_id, "created": int(smile_id[:13]) / 1000}
+        return {
+            "id": smile_id,
+            "created": int(smile_id[:13]) / 1000,
+            "undo_token": undo_token,
+            "undo_seconds": UNDO_SECONDS,
+        }
+
+    def remove_smile(box_id: str, smile_id: str) -> None:
+        (box_dir(box_id) / f"{smile_id}.jpg").unlink(missing_ok=True)
+        (box_dir(box_id) / f"{smile_id}.undo").unlink(missing_ok=True)
 
     @app.get("/boxes/{box_id}/smiles/{smile_id}")
     def get_smile(box_id: str, smile_id: str, request: Request):
@@ -377,7 +393,28 @@ def create_app(
             path = box_dir(box_id) / f"{smile_id}.jpg"
             if not SMILE_ID_RE.match(smile_id) or not path.exists():
                 raise HTTPException(404, "no such smile")
-            path.unlink()
+            remove_smile(box_id, smile_id)
+            touch(box_id, meta, force=True)
+            on_write()
+        return {"deleted": smile_id}
+
+    @app.delete("/boxes/{box_id}/smiles/{smile_id}/undo")
+    def undo_smile(box_id: str, smile_id: str, request: Request):
+        """The uploader takes a smile back: box key plus that smile's undo token, within
+        UNDO_SECONDS (+ grace) of the upload. Any failure is the same 403."""
+        with lock:
+            meta, _ = authorize(request, box_id, need_owner=False, action="write")
+            offered = request.headers.get(UNDO_HEADER, "")
+            undo_path = box_dir(box_id) / f"{smile_id}.undo"
+            ok = False
+            if SMILE_ID_RE.match(smile_id) and offered and undo_path.exists():
+                fresh = clock() - int(smile_id[:13]) / 1000 <= UNDO_SECONDS + UNDO_GRACE_SECONDS
+                ok = fresh and _matches(offered, undo_path.read_text().strip())
+                if not fresh:
+                    undo_path.unlink(missing_ok=True)  # expired: nothing left to try
+            if not ok:
+                raise HTTPException(403, "too late to remove that smile, or wrong token")
+            remove_smile(box_id, smile_id)  # removes the token too: single use
             touch(box_id, meta, force=True)
             on_write()
         return {"deleted": smile_id}

@@ -358,3 +358,66 @@ def test_health_sweeps_expired_boxes(tmp_path, clock):
     clock.t += 31 * 86400
     assert c.get("/health").status_code == 200
     assert not (tmp_path / "boxes" / box["box_id"]).exists()
+
+
+# ---- "Remove my smile": the uploader's 10-second undo ----
+
+
+def undo(client, box, key, smile_id, token):
+    return client.delete(f"/boxes/{box['box_id']}/smiles/{smile_id}/undo", headers={**k(key), "X-Undo-Token": token})
+
+
+def listed(client, box):
+    return [s["id"] for s in client.get(f"/boxes/{box['box_id']}/smiles", headers=k(box["owner_key"])).json()["smiles"]]
+
+
+def test_undo_inside_the_window(client, clock):
+    box = make_box(client)
+    r = add(client, box, box["join_key"]).json()
+    assert r["undo_seconds"] == 10 and r["undo_token"]
+    clock.t += 9
+    assert undo(client, box, box["join_key"], r["id"], r["undo_token"]).status_code == 200
+    assert listed(client, box) == []
+
+
+def test_undo_has_a_little_grace_then_closes(client, clock):
+    box = make_box(client)
+    a = add(client, box, box["join_key"]).json()
+    clock.t += 13  # inside the grace for network lag
+    assert undo(client, box, box["join_key"], a["id"], a["undo_token"]).status_code == 200
+    b = add(client, box, box["join_key"]).json()
+    clock.t += 16
+    assert undo(client, box, box["join_key"], b["id"], b["undo_token"]).status_code == 403
+    assert listed(client, box) == [b["id"]]
+
+
+def test_undo_with_a_wrong_or_missing_token_is_403(client):
+    box = make_box(client)
+    r = add(client, box, box["join_key"]).json()
+    assert undo(client, box, box["join_key"], r["id"], "nope").status_code == 403
+    assert undo(client, box, box["join_key"], r["id"], "").status_code == 403
+    assert listed(client, box) == [r["id"]]
+
+
+def test_one_guests_token_cannot_remove_another_guests_smile(client, clock):
+    box = make_box(client)
+    mine = add(client, box, box["join_key"]).json()
+    clock.t += 0.01
+    theirs = add(client, box, box["join_key"]).json()
+    assert undo(client, box, box["join_key"], theirs["id"], mine["undo_token"]).status_code == 403
+    assert sorted(listed(client, box)) == sorted([mine["id"], theirs["id"]])
+
+
+def test_undo_token_is_single_use_and_needs_the_box_key(client):
+    box = make_box(client)
+    r = add(client, box, box["join_key"]).json()
+    assert undo(client, box, "wrong-key", r["id"], r["undo_token"]).status_code == 403
+    assert undo(client, box, box["join_key"], r["id"], r["undo_token"]).status_code == 200
+    assert undo(client, box, box["join_key"], r["id"], r["undo_token"]).status_code == 403
+
+
+def test_undo_token_stored_only_as_a_hash(client, tmp_path):
+    box = make_box(client)
+    r = add(client, box, box["join_key"]).json()
+    stored = (tmp_path / "boxes" / box["box_id"] / f"{r['id']}.undo").read_text()
+    assert r["undo_token"] not in stored

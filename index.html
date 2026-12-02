@@ -226,6 +226,23 @@ main {
   white-space: nowrap;
 }
 
+#undo-btn {
+  position: absolute;
+  top: 56px;
+  left: 50%;
+  z-index: 3;
+  transform: translateX(-50%);
+  padding: 9px 18px;
+  border: 2px solid #ffc83d;
+  border-radius: 999px;
+  background: rgba(20, 16, 32, 0.82);
+  color: #f6f0e4;
+  font-size: 1.05rem;
+  white-space: nowrap;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+
 #smile-toast {
   top: 18%;
   width: min(86%, 420px);
@@ -763,6 +780,7 @@ main {
     <div id="smile-flash"></div>
     <div id="smile-countdown" aria-live="polite"></div>
     <div id="smile-toast" role="status" aria-live="polite"></div>
+    <button id="undo-btn" type="button" hidden>Remove my smile (10)</button>
     <div id="camera-wrap">
       <video id="inputVideo" autoplay muted playsinline></video>
       <canvas id="overlay"></canvas>
@@ -1398,6 +1416,7 @@ async function enterShared(id) {
 }
 
 function exitShared() {
+  clearUndo()
   if (share) share.smiles.forEach(s => s.url && URL.revokeObjectURL(s.url))
   share = null
   clearInterval(pollTimer)
@@ -1412,9 +1431,48 @@ function exitShared() {
   renderBox()
 }
 
-async function uploadSmile(blob) {
+// "Remove my smile": the server hands back a single-use token for the smile just added, good
+// for a few seconds. It lives only here, in memory, and dies with the countdown.
+let undo = null // { boxId, id, token, until, timer }
+
+function clearUndo() {
+  if (undo) clearInterval(undo.timer)
+  undo = null
+  document.getElementById('undo-btn').hidden = true
+}
+
+function offerUndo(boxId, added) {
+  clearUndo()
+  const until = Date.now() + added.undo_seconds * 1000
+  const btn = document.getElementById('undo-btn')
+  const tick = () => {
+    const left = Math.ceil((until - Date.now()) / 1000)
+    if (left <= 0) return clearUndo()
+    btn.textContent = `Remove my smile (${left})`
+  }
+  undo = { boxId, id: added.id, token: added.undo_token, until, timer: setInterval(tick, 250) }
+  btn.hidden = false
+  tick()
+}
+
+document.getElementById('undo-btn').addEventListener('click', async () => {
+  if (!undo || !share || share.id !== undo.boxId) return clearUndo()
+  const { id, token } = undo
+  clearUndo()
   try {
-    await boxApi(`/boxes/${share.id}/smiles`, { method: 'POST', body: blob, headers: { 'Content-Type': 'image/jpeg' } })
+    await boxApi(`/boxes/${share.id}/smiles/${id}/undo`, { method: 'DELETE', headers: { 'X-Undo-Token': token } })
+    toast('Your smile is out of the box.', 2500)
+  } catch (e) {
+    toast(e.status === 403 ? 'Too late to remove it. The box owner can still delete it.' : "Your smile wasn't removed. Try again.")
+  }
+  await refreshShared().catch(onShareError)
+})
+
+async function uploadSmile(blob) {
+  let added
+  try {
+    const res = await boxApi(`/boxes/${share.id}/smiles`, { method: 'POST', body: blob, headers: { 'Content-Type': 'image/jpeg' } })
+    added = await res.json()
   } catch (e) {
     // The server's message names the cap as it is now; ours could be a poll behind.
     if (e.status === 409) toast(e.message || 'This box is full.')
@@ -1423,6 +1481,7 @@ async function uploadSmile(blob) {
     else toast("Your smile didn't reach the box. Check your connection and try again.")
     return false
   }
+  if (added.undo_token) offerUndo(share.id, added)
   await refreshShared().catch(onShareError)
   return true
 }
