@@ -6,7 +6,7 @@ Shared storage for [Smilebox](https://idvork.in/smilebox): a box that captures s
 
 The shared box's id and join key live in the `DEFAULT_BOX` block in `index.html`. If the owner makes a new join link, paste its `k` there and commit.
 
-Usage counts (anonymous, cookieless, via Umami) are off until the Umami website ID is pasted into `const UMAMI_WEBSITE_ID = ''` in `index.html`. `UMAMI_HOST` next to it picks Umami Cloud (empty) or a self-hosted Umami's base URL. No faces, keys or box ids are sent; see [SECURITY.md](SECURITY.md).
+Usage counts (anonymous, cookieless) go to a self-hosted [Umami](https://umami.is) on Igor's Modal, with its data in Neon Postgres: dashboard at https://idvorkin--smilebox-umami.us-east.modal.run (login in `~/.config/smilebox/umami-admin` on Igor's dev box, never in this repo). `UMAMI_WEBSITE_ID` and `UMAMI_HOST` in `index.html` point the page at it; an empty `UMAMI_WEBSITE_ID` loads nothing. No faces, keys or box ids are sent, and the on-device box sends no smile counts; see [SECURITY.md](SECURITY.md).
 
 This repo holds both halves: the page (`index.html`, served by GitHub Pages) and the server (one FastAPI file on [Modal](https://modal.com)).
 
@@ -33,7 +33,10 @@ This repo holds both halves: the page (`index.html`, served by GitHub Pages) and
 | `tests/test_server.py` | API tests against a FastAPI `TestClient` and a temp directory                     |
 | `tests/test_types.py`  | Runs `ty check` over the repo, so the test run fails on a type error             |
 | `tests/e2e_browser.cjs` | Two-phone browser test of the live server through the Smilebox page (Playwright, fake camera) |
-| `tests/umami_browser.cjs` | Usage counts: no Umami script while `UMAMI_WEBSITE_ID` is empty, and with it set no box id or key reaches Umami (Playwright, all network stubbed) |
+| `analytics/umami_modal.py` | The self-hosted Umami (official `ghcr.io/umami-software/umami:3.5.0` image) on Modal, app `smilebox-umami` |
+| `analytics/make_secret.py` | Builds the Modal Secret `smilebox-umami` (Neon URLs, `APP_SECRET`) from `analytics/.env.local` without printing values |
+| `analytics/neon.ts`    | Neon project policy (`neon init` / `neon deploy`); `.env.local` it writes is gitignored |
+| `tests/umami_browser.cjs` | Usage counts: no Umami script while `UMAMI_WEBSITE_ID` is empty, and with it set no box id or key reaches Umami and the on-device box sends no smile (Playwright, all network stubbed) |
 
 ## Run the tests
 
@@ -53,6 +56,16 @@ MODAL_IMAGE_BUILDER_VERSION=2025.06 uvx modal deploy modal_app.py
 ```
 
 The creator unlocks "Make a shared box" on a device by opening `https://idvorkin-ai-tools.github.io/smilebox-box/?local=1#creator=<secret>` once (the button lives in the local box).
+
+Usage counts (Umami on Modal, data on Neon). Needs the Neon CLI signed in; run in `analytics/`:
+
+```bash
+npx -y neon@latest deploy --no-env-pull   # neon.ts -> Neon; first time, plain `neon deploy` writes .env.local
+uv run python make_secret.py              # .env.local -> Modal Secret smilebox-umami (prints no values)
+MODAL_IMAGE_BUILDER_VERSION=2025.06 uvx modal deploy umami_modal.py
+```
+
+The Umami image is Alpine, so the Modal image adds Alpine's own Python. It scales to zero; a cold start (start script, migration check, Neon wake) takes about 20 seconds (a minute on the first deploy), and the tracker's request waits for it. To bump Umami, change `UMAMI_IMAGE`, redeploy, and diff the server's `/script.js` against `vendor/umami.js` (payload and `/api/send` must still match).
 
 Preview the page locally with `python3 -m http.server 4613` and open `http://localhost:4613/` (localhost is in the server's CORS list). The usage-count test: `NODE_PATH=<dir with playwright>/node_modules node tests/umami_browser.cjs`. The e2e test: `PAGE=http://localhost:4613/ CLIP=<face>.y4m NODE_PATH=<dir with playwright>/node_modules node tests/e2e_browser.cjs`; it never uploads to the shared Smilebox (its upload is blocked, and the owner view is mocked).
 

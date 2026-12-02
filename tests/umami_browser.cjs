@@ -95,6 +95,25 @@ async function open(browser, websiteId, url, host = '') {
     await ctx.close()
   }
 
+  // The on-device box (?local=1) keeps a smile without telling Umami: "nothing uploaded" stays true.
+  {
+    const { page, sent, ctx } = await open(browser, 'test-website-id', `${ORIGIN}/?local=1`)
+    await page.waitForFunction(() => window.umami, null, { timeout: 10000 })
+    await page.waitForTimeout(800) // the pageview
+    const before = await page.evaluate(() => mine.length)
+    await page.evaluate(async () => {
+      const c = document.createElement('canvas')
+      c.width = c.height = 8
+      window.grabSmile = () => new Promise(r => c.toBlob(r, 'image/jpeg')) // no camera in this test
+      await captureSmile()
+    })
+    await page.waitForTimeout(800)
+    check((await page.evaluate(() => mine.length)) === before + 1, 'local box: the smile was kept on the device')
+    const names = sent.map(b => JSON.parse(b).payload.name).filter(Boolean)
+    check(!names.includes('smile'), `local box: no smile event sent (${names.join(', ') || 'none'})`)
+    await ctx.close()
+  }
+
   // UMAMI_HOST set: the same vendored script posts to the self-hosted Umami instead.
   {
     const { page, sent, ctx } = await open(browser, 'test-website-id', `${ORIGIN}/?box=${BOX}#k=${KEY}`, SELF_HOST)

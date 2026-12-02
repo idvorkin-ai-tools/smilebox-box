@@ -874,18 +874,18 @@ const DEFAULT_BOX = { id: 'NtEquRJ9fJYt1MpW', join: 'P4pgtpND1cUuc0yc6nkyorxj3kn
 // ---- END SHARED SMILEBOX ----
 
 // ---- USAGE COUNTS (Umami) ----
-// Paste the Umami website ID here to turn on anonymous, cookieless usage counts. Empty loads nothing.
-const UMAMI_WEBSITE_ID = ''
-// Where counts go. '' is Umami Cloud (gateway.umami.is); a self-hosted Umami is its base URL,
-// e.g. 'https://umami.example.com', and the script posts to <host>/api/send.
-const UMAMI_HOST = ''
+// The Umami website ID turns on anonymous, cookieless usage counts. Empty loads nothing.
+const UMAMI_WEBSITE_ID = 'aae61c73-c799-4a29-a9d3-512fe4f44b7b'
+// Where counts go: Igor's self-hosted Umami on Modal (analytics/umami_modal.py); the script
+// posts to <host>/api/send. '' would mean Umami Cloud (gateway.umami.is).
+const UMAMI_HOST = 'https://idvorkin--smilebox-umami.us-east.modal.run'
 // The tracker script. The vendored copy also works for a self-hosted Umami (it honours the host
 // above), so the page keeps running only code from this repo; '<host>/script.js' also works.
 const UMAMI_SCRIPT = 'vendor/umami.js'
 // What Umami may see: the page path (never ?box= or #keys), the referring site's origin, and
-// the events below with a box kind of shared/private/local. Never a box id, key or face.
+// the events below with a box kind of shared/private. Never a box id, key or face.
 const UMAMI_EVENTS = new Set(['join', 'smile', 'undo', 'box_created'])
-const UMAMI_BOX_KINDS = new Set(['shared', 'private', 'local'])
+const UMAMI_BOX_KINDS = new Set(['shared', 'private'])
 window.smileboxUmamiBeforeSend = (type, payload) => {
   if (type !== 'event' || (payload.name && !UMAMI_EVENTS.has(payload.name))) return false
   const clean = { ...payload, url: location.pathname, referrer: '', title: 'Smilebox' }
@@ -1239,8 +1239,7 @@ async function captureSmile() {
     if (!(await uploadSmile(blob))) return
     track('smile', kind)
   } else {
-    await addSmile(blob)
-    track('smile', 'local')
+    await addSmile(blob) // the on-device box sends no count: "nothing uploaded" stays true
   }
   loopPos = 0 // the newest smile is first in the loop
   const box = document.getElementById('smile-box')
