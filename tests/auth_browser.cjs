@@ -178,7 +178,9 @@ async function open(browser, url, server, { sessionStorage: ss = {}, storage = {
     const server = stubServer({ sessionRole: 'owner' })
     const { page, ctx } = await open(browser, `${ORIGIN}/?local=1#session=${SESSION}&nonce=abcdefabcdefabcdef12`, server)
     check((await page.textContent('#account-btn')) === 'Owner sign-in', 'google: session without a matching nonce is ignored')
-    check(server.calls.every(c => !c.session), 'google: the foreign session is never sent')
+    await page.waitForTimeout(300)
+    const used = server.calls.filter(c => c.session)
+    check(used.length === 1 && used[0].method === 'DELETE' && used[0].path === '/auth/session', 'google: the foreign session is only ever sent to be revoked')
     check((await page.textContent('#account-error')).includes("wasn't started on this device"), 'google: says why')
     await ctx.close()
   }

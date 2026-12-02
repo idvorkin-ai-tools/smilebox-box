@@ -68,6 +68,8 @@ NEON_AUTH_URL = "https://ep-wandering-firefly-bdpzbl1t.neonauth.c-8.us-east-2.aw
 SESSION_HEADER = "X-Session"
 SESSION_SECONDS = 30 * 24 * 3600
 MAX_SESSIONS = 10_000
+MAX_SESSIONS_PER_EMAIL = 10  # an address's oldest session goes when it signs in an 11th time
+MAX_GOOGLE_PENDING_PER_IP = 3
 MAX_MANAGERS = 20  # people (owners + co-managers) attached to one box
 GOOGLE_PENDING_SECONDS = 600  # from "Continue with Google" to coming back
 MAX_GOOGLE_PENDING = 1000
@@ -86,6 +88,8 @@ RATE_LIMITS = {
     "denied": (60, 60),
     "auth": (20, 3600),  # sign-in calls: each one costs a Neon round trip, a code costs an email
     "code_email": (3, 900),  # codes sent to one address, so the server can't be used to spam someone
+    "code_all": (200, 3600),  # codes sent in all: +tags and Gmail dots make "one address" many
+    "me": (30, 60),  # /me reads every box's meta.json
 }
 
 BOX_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16}$")
@@ -184,6 +188,7 @@ def create_app(
     sign_in: SignIn | None = None,
     creator_emails: frozenset[str] = frozenset(),
     public_url: str = API_URL,
+    return_pages: frozenset[str] = frozenset({SITE_URL}),
 ) -> FastAPI:
     # Boxes are made by a signed-in creator account (Igor) or, as break-glass, the creator secret.
     # No secret and no creator emails configured = nobody can.
@@ -277,8 +282,16 @@ def create_app(
         with lock:
             for h in [h for h, s in sessions.items() if s["expires"] <= now]:
                 del sessions[h]
-            while len(sessions) >= MAX_SESSIONS:  # drop the oldest
-                del sessions[min(sessions, key=lambda h: sessions[h]["created"])]
+            mine = sorted((s["created"], h) for h, s in sessions.items() if s["email"] == who.email)
+            for _, h in mine[: max(0, len(mine) - MAX_SESSIONS_PER_EMAIL + 1)]:
+                del sessions[h]
+            if len(sessions) >= MAX_SESSIONS:
+                # Full: push out the oldest session of an account that can't make boxes, so a flood of
+                # throwaway sign-ins can never sign the creator out. All creators: refuse.
+                others = [h for h, s in sessions.items() if s["email"] not in creator_emails]
+                if not others:
+                    raise HTTPException(503, "too many people signed in; try again later")
+                del sessions[min(others, key=lambda h: sessions[h]["created"])]
             sessions[_hash(token)] = {"email": who.email, "created": now, "expires": now + SESSION_SECONDS}
             save_sessions()
         return token
@@ -627,7 +640,7 @@ def create_app(
             email = normal_email(body.get("email"))
         except AuthError as e:
             raise HTTPException(400, str(e)) from e
-        if not limiter.allow(email, "code_email"):
+        if not limiter.allow(email, "code_email") or not limiter.allow("*", "code_all"):
             raise HTTPException(429, "A code was just sent to that address. Check your email, or wait a few minutes.")
         try:
             await run_in_threadpool(neon.send_code, email)
@@ -654,14 +667,17 @@ def create_app(
         return {"session": token, "email": who.email, "creator": is_creator(who.email)}
 
     def safe_return(value: object) -> str:
-        """Where to send the browser after Google: only a page on an allowed origin, never anywhere else,
-        because the session rides on that redirect."""
+        """Where to send the browser after Google. The session rides on that redirect, so only to the
+        Smilebox page itself (one of `return_pages`), whose script checks the nonce and strips the
+        fragment, and with no query but ?local=1 or ?box=<id>. Never another page on the same origin."""
         if not isinstance(value, str) or len(value) > 512:
             raise HTTPException(400, "bad return address")
-        parts = urllib.parse.urlsplit(value)
-        if not re.fullmatch(ALLOWED_ORIGINS, f"{parts.scheme}://{parts.netloc}") or parts.username or parts.password:
+        page, _, query = value.partition("?")
+        if page not in return_pages or "#" in value:
             raise HTTPException(400, "bad return address")
-        return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path or "/", parts.query, ""))
+        if query and query != "local=1" and not re.fullmatch(r"box=[A-Za-z0-9_-]{16}", query):
+            raise HTTPException(400, "bad return address")
+        return value
 
     @app.post("/auth/google")
     async def auth_google(request: Request) -> dict[str, str]:
@@ -681,16 +697,23 @@ def create_app(
         except AuthError as e:
             raise HTTPException(502, str(e)) from e
         now = clock()
+        ip = client_ip(request)
         with lock:
             for p in [p for p, v in google_pending.items() if now - v["started"] > GOOGLE_PENDING_SECONDS]:
                 del google_pending[p]
-            if len(google_pending) >= MAX_GOOGLE_PENDING:
-                raise HTTPException(429, "slow down")
+            # Per IP at most a few in flight (their oldest goes); when full overall the oldest goes, so a
+            # flood of starts can't lock everyone else out of Google sign-in.
+            from_ip = sorted((v["started"], p) for p, v in google_pending.items() if v["ip"] == ip)
+            for _, p in from_ip[: max(0, len(from_ip) - MAX_GOOGLE_PENDING_PER_IP + 1)]:
+                del google_pending[p]
+            while len(google_pending) >= MAX_GOOGLE_PENDING:
+                del google_pending[min(google_pending, key=lambda p: google_pending[p]["started"])]
             google_pending[pending_id] = {
                 "challenge": challenge,
                 "return_to": return_to,
                 "nonce": nonce,
                 "started": now,
+                "ip": ip,
             }
         return {"url": url}
 
@@ -724,14 +747,22 @@ def create_app(
         if email is None:
             limit(request, "denied")
             raise HTTPException(401, "not signed in")
-        limit(request, "read")
+        limit(request, "me")
         boxes = []
-        with lock:
-            # ponytail: scans every meta.json (at most MAX_BOXES small files); an email -> boxes index if it grows.
-            for d in sorted(boxes_dir.iterdir()):
-                meta = read_meta(d.name) if d.is_dir() else None
-                if meta and email in meta.get("managers", {}):
-                    boxes.append({"id": d.name, "role": meta["managers"][email], "created": meta["created"]})
+        # Read without the lock (write_meta replaces files atomically), so this scan never stalls box
+        # requests; expired boxes are skipped here and left for the sweep.
+        # ponytail: reads every meta.json (at most MAX_BOXES); an email -> boxes index if that gets slow.
+        now = clock()
+        for d in sorted(boxes_dir.iterdir()):
+            try:
+                meta = json.loads((d / "meta.json").read_text()) if BOX_ID_RE.match(d.name) else None
+            except (FileNotFoundError, NotADirectoryError, json.JSONDecodeError):
+                continue
+            if not meta or email not in meta.get("managers", {}):
+                continue
+            expired = now - meta["last_activity"] > EXPIRE_SECONDS or now - meta["created"] > MAX_AGE_SECONDS
+            if d.name in permanent_boxes or not expired:
+                boxes.append({"id": d.name, "role": meta["managers"][email], "created": meta["created"]})
         boxes.sort(key=lambda b: b["created"], reverse=True)
         return {"email": email, "creator": is_creator(email), "boxes": boxes}
 

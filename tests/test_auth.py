@@ -418,7 +418,10 @@ def test_sessions_survive_a_restart(tmp_path: Path, clock: Clock, fake: FakeSign
     assert make().get("/me", headers=s).json()["email"] == HELPER
 
 
-def google_start(c: TestClient, return_to: str = "https://idvorkin-ai-tools.github.io/smilebox-box/?box=abc") -> Any:
+RETURN_TO = server.SITE_URL + "?box=AbCdEfGhIjKlMnOp"
+
+
+def google_start(c: TestClient, return_to: str = RETURN_TO) -> Any:
     return c.post("/auth/google", json={"return_to": return_to, "nonce": "n" * 22})
 
 
@@ -426,6 +429,14 @@ def google_start(c: TestClient, return_to: str = "https://idvorkin-ai-tools.gith
     "return_to",
     [
         "https://evil.example/smilebox-box/",
+        # Any other page on an allowed origin would get the session in its fragment, with no script
+        # there to check the nonce or strip it (security review finding 1).
+        "https://idvork.in/smilebox",
+        "https://idvorkin-ai-tools.github.io/other-repo/",
+        "http://localhost:4613/",
+        server.SITE_URL + "?box=AbCdEfGhIjKlMnOp&x=1",
+        server.SITE_URL + "?next=https://evil.example/",
+        server.SITE_URL + "#k=1",
         "https://idvorkin-ai-tools.github.io.evil.example/",
         "https://user@idvorkin-ai-tools.github.io/",
         "javascript:alert(1)",
@@ -449,7 +460,7 @@ def test_google_round_trip_hands_back_a_session_in_the_fragment(app_client: Test
     assert back.status_code == 303
     loc = back.headers["location"]
     page, _, fragment = loc.partition("#")
-    assert page == "https://idvorkin-ai-tools.github.io/smilebox-box/?box=abc"
+    assert page == RETURN_TO
     got = urllib.parse.parse_qs(fragment)
     assert got["nonce"] == ["n" * 22]
     assert app_client.get("/me", headers={"X-Session": got["session"][0]}).json()["email"] == OWNER
@@ -495,3 +506,66 @@ def test_join_key_holders_are_unaffected_by_sign_in(app_client: TestClient) -> N
     assert add(app_client, box, box["join_key"], jpeg()).status_code == 201
     r = app_client.get(f"/boxes/{box['box_id']}/smiles", headers=k(box["join_key"])).json()
     assert r["role"] == "member" and "managers" not in r
+
+
+def test_google_return_pages_are_the_smilebox_page_only(app_client: TestClient) -> None:
+    for ok in [server.SITE_URL, server.SITE_URL + "?local=1", RETURN_TO]:
+        assert google_start(app_client, ok).status_code == 200, ok
+
+
+def test_a_flood_of_google_starts_doesnt_lock_others_out(tmp_path: Path, clock: Clock, fake: FakeSignIn) -> None:
+    limits = {**server.RATE_LIMITS, "auth": (10_000, 3600)}
+    c = TestClient(
+        server.create_app(tmp_path, clock=clock, sign_in=fake, rate_limits=limits), headers={"Origin": ORIGIN}
+    )
+    for _ in range(server.MAX_GOOGLE_PENDING + 50):  # one IP: only its newest few stay in flight
+        assert google_start(c).status_code == 200
+    first = urllib.parse.parse_qs(urllib.parse.urlsplit(fake.started[0]).query)["p"][0]
+    last = urllib.parse.parse_qs(urllib.parse.urlsplit(fake.started[-1]).query)["p"][0]
+    gone = c.get(
+        "/auth/google/callback", params={"p": first, "neon_auth_session_verifier": "good"}, follow_redirects=False
+    )
+    assert "session=" not in gone.headers["location"]
+    ok = c.get(
+        "/auth/google/callback", params={"p": last, "neon_auth_session_verifier": "good"}, follow_redirects=False
+    )
+    assert "session=" in ok.headers["location"]
+
+
+def test_session_caps_never_sign_out_the_creator(
+    tmp_path: Path, clock: Clock, fake: FakeSignIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(server, "MAX_SESSIONS", 5)
+    limits = {**server.RATE_LIMITS, "auth": (10_000, 3600), "code_email": (10_000, 60), "code_all": (10_000, 60)}
+    c = TestClient(
+        server.create_app(tmp_path, clock=clock, sign_in=fake, rate_limits=limits, creator_emails=frozenset({OWNER})),
+        headers={"Origin": ORIGIN},
+    )
+    creator = sign_in(c, OWNER)
+    for i in range(20):  # a flood of throwaway accounts
+        clock.t += 1
+        sign_in(c, f"throwaway{i}@example.com")
+    assert c.get("/me", headers=creator).status_code == 200
+
+
+def test_one_address_keeps_a_bounded_number_of_sessions(tmp_path: Path, clock: Clock, fake: FakeSignIn) -> None:
+    limits = {**server.RATE_LIMITS, "auth": (10_000, 3600), "code_email": (10_000, 60)}
+    c = TestClient(
+        server.create_app(tmp_path, clock=clock, sign_in=fake, rate_limits=limits), headers={"Origin": ORIGIN}
+    )
+    first = sign_in(c, HELPER)
+    for _ in range(server.MAX_SESSIONS_PER_EMAIL):
+        clock.t += 1
+        sign_in(c, HELPER)
+    assert c.get("/me", headers=first).status_code == 401
+    assert len(json.loads((tmp_path / "auth" / "sessions.json").read_text())) == server.MAX_SESSIONS_PER_EMAIL
+
+
+def test_me_has_its_own_tight_limit_and_skips_expired_boxes(app_client: TestClient, clock: Clock) -> None:
+    box, owner = make_owned_box(app_client)
+    assert len(app_client.get("/me", headers=owner).json()["boxes"]) == 1
+    clock.t += server.EXPIRE_SECONDS + 1
+    owner = sign_in(app_client, OWNER)  # the old session expired with the box
+    assert app_client.get("/me", headers=owner).json()["boxes"] == []
+    statuses = [app_client.get("/me", headers=owner).status_code for _ in range(40)]
+    assert 429 in statuses

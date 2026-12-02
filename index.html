@@ -1095,6 +1095,8 @@ function readSignInReturn() {
       saveJson('smilebox.account', account)
     } else {
       signInNote = "That sign-in link wasn't started on this device, so it was ignored."
+      // And end that session, so whoever made the link can't keep using it.
+      fetch(SMILEBOX_API + '/auth/session', { method: 'DELETE', headers: { 'X-Session': hash.get('session') } }).catch(() => {})
     }
   } else if (hash.has('signin')) {
     signInNote = hash.get('signin') === 'expired' ? 'Sign-in took too long. Try again.' : "Sign-in didn't work. Try again."
