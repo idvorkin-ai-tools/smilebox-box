@@ -42,6 +42,7 @@ Keys are still how guests get in: a join link, never an account. Owners and the 
 
 - A smile uploaded with a session carries a **guest tag** in the box's `meta.json`: `HMAC-SHA256(SMILEBOX_GUEST_SALT, box_id + "\n" + email)`. Not the email, and not the same in two boxes. The salt is a Modal Secret, so the Volume alone can't link a tag to the emails in `sessions.json`. The account is its email, as in the rest of sign-in, so Google and a code to one address find the same smiles.
 - `GET /me/smiles` scans every box's `meta.json` (like `/me`) for this account's tag in that box. `GET` and `DELETE /me/smiles/{box}/{smile}` check only that tag: no key, no role, no time limit. Anything that isn't yours is the same 404.
+- An upload from someone in the box's `managers` isn't tagged, and removing someone from `managers` strips their tags in that box, so a co-manager's phone used as the party camera never makes other guests' faces "theirs". Taking back your own smile doesn't refresh the box's idle clock.
 - A guest session opens no box: roles still come only from `managers`. The page shows "My smiles" in the account panel, grouped by box, with a remove on each tile; the "Added" line after a capture says "Also in My smiles" when the upload was tagged. Signed out, a guest still has the hour-long "Your smiles this visit".
 
 ### Why the server relays to Neon Auth

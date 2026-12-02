@@ -56,6 +56,14 @@ def test_a_missing_or_altered_db_turns_flags_off(tmp_path: Path) -> None:
     altered = tmp_path / "altered.mmdb.gz"
     altered.write_bytes(gzip.compress(gzip.decompress(geo.DBIP_FILE.read_bytes())[:-1] + b"\0"))
     assert geo.load_countries(altered) is None
+    truncated = tmp_path / "truncated.mmdb.gz"  # EOFError, not OSError (security review finding 3)
+    truncated.write_bytes(geo.DBIP_FILE.read_bytes()[:100_000])
+    assert geo.load_countries(truncated) is None
+    garbled = tmp_path / "garbled.mmdb.gz"  # zlib.error
+    raw = bytearray(geo.DBIP_FILE.read_bytes())
+    raw[50:5000] = b"\xff" * 4950
+    garbled.write_bytes(bytes(raw))
+    assert geo.load_countries(garbled) is None
 
 
 def geo_client(tmp_path: Path, clock: Clock, countries: Callable[[str], str | None], ip: str) -> TestClient:

@@ -68,6 +68,8 @@ MODAL_IMAGE_BUILDER_VERSION=2025.06 uvx modal deploy modal_app.py
 
 Sign-in uses Neon Auth on the Neon project's `production` branch (`NEON_AUTH_URL` in `server.py`). The branch must list the API (`https://idvorkin--smilebox.us-east.modal.run`) as a trusted domain and have email-and-password sign-up off; see [docs/design.md](docs/design.md#signing-in-owners-and-co-managers).
 
+The server won't start without `SMILEBOX_GUEST_SALT` (at least 32 characters), so create the secret before the first deploy that needs it. Order for a change that touches both halves: server first (it accepts the old page), then the page (it copes with an older server: no `country`, a 404 on `/me/smiles`).
+
 After a deploy, `curl https://idvorkin--smilebox.us-east.modal.run/health` should answer `"geo": true` (the DB-IP file loaded and matched its pinned hash); then one upload from a phone should show its flag. To update the DB-IP file, follow the steps at the top of `geo.py`.
 
 The creator account sees "Make a shared box" once signed in. Break-glass: the creator unlocks it on a device by opening `https://idvorkin-ai-tools.github.io/smilebox-box/?local=1#creator=<secret>` once (the button lives in the local box).
