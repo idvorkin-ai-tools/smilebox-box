@@ -131,7 +131,7 @@ async function open(browser, url, server, { sessionStorage: ss = {}, storage = {
     await page.click('#account-btn')
     await page.click('#signout-btn')
     await page.waitForTimeout(300)
-    check((await page.textContent('#account-btn')) === 'Owner sign-in', 'sign out: header back to "Owner sign-in"')
+    check((await page.textContent('#account-btn')) === 'Sign in', 'sign out: header back to "Sign in"')
     check(await page.isHidden('#smile-admin'), 'sign out: a box opened only by the account closes')
     check(await page.evaluate(() => localStorage.getItem('smilebox.account') === null), 'sign out: session forgotten')
     await ctx.close()
@@ -177,7 +177,7 @@ async function open(browser, url, server, { sessionStorage: ss = {}, storage = {
     // A session link this tab didn't start (login CSRF) is ignored.
     const server = stubServer({ sessionRole: 'owner' })
     const { page, ctx } = await open(browser, `${ORIGIN}/?local=1#session=${SESSION}&nonce=abcdefabcdefabcdef12`, server)
-    check((await page.textContent('#account-btn')) === 'Owner sign-in', 'google: session without a matching nonce is ignored')
+    check((await page.textContent('#account-btn')) === 'Sign in', 'google: session without a matching nonce is ignored')
     await page.waitForTimeout(300)
     const used = server.calls.filter(c => c.session)
     check(used.length === 1 && used[0].method === 'DELETE' && used[0].path === '/auth/session', 'google: the foreign session is only ever sent to be revoked')

@@ -37,9 +37,11 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   padding: 12px 16px 10px;
 }
 .sb-brand {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -61,6 +63,8 @@ body {
   display: flex;
   align-items: center;
   gap: 14px;
+  min-width: 0;
+  white-space: nowrap;
 }
 #account-btn {
   padding: 0;
@@ -71,6 +75,8 @@ body {
   text-decoration: underline;
   cursor: pointer;
   max-width: 14em;
+  min-width: 0;
+  flex-shrink: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -110,7 +116,7 @@ main {
 <header class="sb-top">
   <h1 class="sb-brand"><svg viewBox="0 0 60 30" aria-hidden="true"><path d="M4 4 Q30 44 56 4" fill="none" stroke="#ffc83d" stroke-width="6" stroke-linecap="round"/></svg>Smilebox</h1>
   <span class="sb-top-links">
-    <button id="account-btn" type="button" aria-controls="smile-account">Owner sign-in</button>
+    <button id="account-btn" type="button" aria-controls="smile-account">Sign in</button>
     <a href="https://idvork.in/smilebox">The story</a>
   </span>
 </header>
@@ -2133,7 +2139,7 @@ function accountError(text) {
 
 function renderAccount() {
   const signedIn = !!(account && account.email)
-  document.getElementById('account-btn').textContent = signedIn ? account.email : 'Owner sign-in'
+  document.getElementById('account-btn').textContent = signedIn ? account.email : 'Sign in'
   document.getElementById('account-out').hidden = signedIn
   document.getElementById('account-in').hidden = !signedIn
   if (signedIn) document.getElementById('account-who').textContent = `Signed in as ${account.email}`
