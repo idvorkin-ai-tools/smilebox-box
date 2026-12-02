@@ -6,7 +6,7 @@ Shared storage for [Smilebox](https://idvork.in/smilebox): a box that captures s
 
 The shared box's id and join key live in the `DEFAULT_BOX` block in `index.html`. If the owner makes a new join link, paste its `k` there and commit.
 
-Usage counts (anonymous, cookieless, via Umami Cloud) are off until the Umami website ID is pasted into `const UMAMI_WEBSITE_ID = ''` in `index.html`. No faces, keys or box ids are sent; see [SECURITY.md](SECURITY.md).
+Usage counts (anonymous, cookieless, via Umami) are off until the Umami website ID is pasted into `const UMAMI_WEBSITE_ID = ''` in `index.html`. `UMAMI_HOST` next to it picks Umami Cloud (empty) or a self-hosted Umami's base URL. No faces, keys or box ids are sent; see [SECURITY.md](SECURITY.md).
 
 This repo holds both halves: the page (`index.html`, served by GitHub Pages) and the server (one FastAPI file on [Modal](https://modal.com)).
 

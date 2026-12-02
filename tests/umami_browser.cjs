@@ -16,9 +16,11 @@ const check = (ok, msg) => { console.log((ok ? 'PASS ' : 'FAIL ') + msg); if (!o
 
 const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8')
 const ID_LINE = /const UMAMI_WEBSITE_ID = '[^']*'/
-if (!ID_LINE.test(html)) throw new Error('UMAMI_WEBSITE_ID line not found in index.html')
+const HOST_LINE = /const UMAMI_HOST = '[^']*'/
+if (!ID_LINE.test(html) || !HOST_LINE.test(html)) throw new Error('UMAMI_WEBSITE_ID / UMAMI_HOST line not found in index.html')
+const SELF_HOST = 'https://umami.selfhost.test'
 
-async function open(browser, websiteId, url) {
+async function open(browser, websiteId, url, host = '') {
   const ctx = await browser.newContext()
   const page = await ctx.newPage()
   const sent = [] // bodies posted to Umami
@@ -27,15 +29,16 @@ async function open(browser, websiteId, url) {
   await page.route(`${ORIGIN}/**`, route => {
     const p = new URL(route.request().url()).pathname
     if (p === '/' || p === '/index.html') {
-      return route.fulfill({ contentType: 'text/html', body: html.replace(ID_LINE, `const UMAMI_WEBSITE_ID = '${websiteId}'`) })
+      return route.fulfill({ contentType: 'text/html', body: html.replace(ID_LINE, `const UMAMI_WEBSITE_ID = '${websiteId}'`).replace(HOST_LINE, `const UMAMI_HOST = '${host}'`) })
     }
     const file = path.join(ROOT, p)
     if (file.startsWith(ROOT) && fs.existsSync(file)) return route.fulfill({ path: file })
     return route.fulfill({ status: 404, body: '' })
   })
   await page.route(`${API}/**`, route => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ role: 'member', smiles: [], settings: {} }) }))
-  await page.route(`${GATEWAY}/**`, route => {
+  await page.route(new RegExp(`^(${GATEWAY}|${SELF_HOST})/`), route => {
     sent.push(route.request().postData() || '')
+    sent.urls = [...(sent.urls || []), route.request().url()]
     return route.fulfill({ contentType: 'application/json', body: '{}' })
   })
   await page.route(/googleapis|github\.com|jsdelivr|fonts\./, route => route.abort())
@@ -89,6 +92,17 @@ async function open(browser, websiteId, url) {
     const join = sent.map(b => JSON.parse(b).payload).find(p => p.name === 'join')
     check(join && JSON.stringify(join.data) === '{"box":"private"}', `Join button sends join with box=private (${join && JSON.stringify(join.data)})`)
     check(![BOX, KEY].some(s => sent.join('\n').includes(s)), 'join: no box id or key in what Umami got')
+    await ctx.close()
+  }
+
+  // UMAMI_HOST set: the same vendored script posts to the self-hosted Umami instead.
+  {
+    const { page, sent, ctx } = await open(browser, 'test-website-id', `${ORIGIN}/?box=${BOX}#k=${KEY}`, SELF_HOST)
+    await page.waitForFunction(() => window.umami, null, { timeout: 10000 })
+    await page.waitForTimeout(800)
+    const urls = sent.urls || []
+    check(urls.length > 0 && urls.every(u => u === `${SELF_HOST}/api/send`), `UMAMI_HOST set: counts go to <host>/api/send (${urls.join(', ')})`)
+    check(![BOX, KEY].some(s => sent.join('\n').includes(s)), 'self-hosted: no box id or key in what Umami got')
     await ctx.close()
   }
 

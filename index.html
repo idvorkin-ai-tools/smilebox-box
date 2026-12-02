@@ -873,9 +873,15 @@ const BOX_ID_RE = /^[A-Za-z0-9_-]{16}$/
 const DEFAULT_BOX = { id: 'NtEquRJ9fJYt1MpW', join: 'P4pgtpND1cUuc0yc6nkyorxj3kn2-3hM' }
 // ---- END SHARED SMILEBOX ----
 
-// ---- USAGE COUNTS (Umami Cloud) ----
+// ---- USAGE COUNTS (Umami) ----
 // Paste the Umami website ID here to turn on anonymous, cookieless usage counts. Empty loads nothing.
 const UMAMI_WEBSITE_ID = ''
+// Where counts go. '' is Umami Cloud (gateway.umami.is); a self-hosted Umami is its base URL,
+// e.g. 'https://umami.example.com', and the script posts to <host>/api/send.
+const UMAMI_HOST = ''
+// The tracker script. The vendored copy also works for a self-hosted Umami (it honours the host
+// above), so the page keeps running only code from this repo; '<host>/script.js' also works.
+const UMAMI_SCRIPT = 'vendor/umami.js'
 // What Umami may see: the page path (never ?box= or #keys), the referring site's origin, and
 // the events below with a box kind of shared/private/local. Never a box id, key or face.
 const UMAMI_EVENTS = new Set(['join', 'smile', 'undo', 'box_created'])
@@ -894,7 +900,8 @@ window.smileboxUmamiBeforeSend = (type, payload) => {
 if (UMAMI_WEBSITE_ID) {
   const s = document.createElement('script')
   s.defer = true
-  s.src = 'vendor/umami.js' // vendored from cloud.umami.is; posts to gateway.umami.is
+  s.src = UMAMI_SCRIPT
+  if (UMAMI_HOST) s.dataset.hostUrl = UMAMI_HOST
   Object.assign(s.dataset, {
     websiteId: UMAMI_WEBSITE_ID,
     excludeHash: 'true',
