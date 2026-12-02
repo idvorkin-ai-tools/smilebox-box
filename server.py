@@ -508,7 +508,7 @@ def create_app(
         with lock:
             # Check the key again (uncounted): the box may have been deleted, or the join link
             # replaced, while the image was decoding.
-            meta, _ = authorize(request, box_id, need="member", action=None)
+            meta, role = authorize(request, box_id, need="member", action=None)
             ids = smile_ids(box_id)
             cap = settings(meta)["max_smiles"]
             if len(ids) >= cap:
@@ -527,7 +527,7 @@ def create_app(
             # Someone who manages this box doesn't need its smiles in "My smiles" (they can delete
             # any of them), and tagging them would let a device they run as a kiosk keep every
             # guest's face after they are removed (security review 2026-12-02, finding 1).
-            if email and guest_salt and email not in meta.get("managers", {}):
+            if email and guest_salt and role == "member":
                 entry["guest"] = guest_tag(box_id, email)
             if entry:
                 meta.setdefault("smiles", {})[smile_id] = entry
@@ -666,7 +666,10 @@ def create_app(
             meta, _ = authorize(request, box_id, need="owner", action=None)
             managers: dict[str, str] = dict(meta.get("managers", {}))
             if role is None:
-                managers.pop(email, None)
+                was_manager = managers.pop(email, None) is not None
+            if role is None and was_manager:
+                # Only someone who was managing loses their tags: an owner can't orphan an arbitrary
+                # guest's smiles by "removing" an email that was never on the list.
                 # Whatever this account took here stops being theirs: a removed co-manager may have
                 # run the box signed in on their phone before being added, tagging other people's
                 # faces. Removing them and making a new join link must cut them off entirely.
@@ -675,7 +678,7 @@ def create_app(
                     if tag and entry.get("guest") == tag:
                         del entry["guest"]
                 meta["smiles"] = {i: e for i, e in meta.get("smiles", {}).items() if e}
-            else:
+            elif role is not None:
                 if email not in managers and len(managers) >= MAX_MANAGERS:
                     raise HTTPException(409, f"A box can have at most {MAX_MANAGERS} people managing it.")
                 managers[email] = role

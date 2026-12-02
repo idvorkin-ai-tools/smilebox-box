@@ -66,9 +66,9 @@ uvx modal secret create smilebox-guest SMILEBOX_GUEST_SALT="$(python3 -c 'import
 MODAL_IMAGE_BUILDER_VERSION=2025.06 uvx modal deploy modal_app.py
 ```
 
-Sign-in uses Neon Auth on the Neon project's `production` branch (`NEON_AUTH_URL` in `server.py`). The branch must list the API (`https://idvorkin--smilebox.us-east.modal.run`) as a trusted domain and have email-and-password sign-up off; see [docs/design.md](docs/design.md#signing-in-owners-and-co-managers).
+Sign-in uses Neon Auth on the Neon project's `production` branch (`NEON_AUTH_URL` in `server.py`). The branch must list the API (`https://idvorkin--smilebox.us-east.modal.run`) as a trusted domain and have email-and-password sign-up off; see [docs/design.md](docs/design.md#signing-in-owners-co-managers-and-optionally-guests).
 
-The server won't start without `SMILEBOX_GUEST_SALT` (at least 32 characters), so create the secret before the first deploy that needs it. Order for a change that touches both halves: server first (it accepts the old page), then the page (it copes with an older server: no `country`, a 404 on `/me/smiles`).
+The server won't start without `SMILEBOX_GUEST_SALT` (at least 32 characters), so create the secret before the first deploy that needs it. Order for this change: **page first** (push to `main`; it copes with the old server: no `country`, a 404 on `/me/smiles`), so devices see the about card's flag wording before any country is stored; then create `smilebox-guest`; then deploy the server.
 
 After a deploy, `curl https://idvorkin--smilebox.us-east.modal.run/health` should answer `"geo": true` (the DB-IP file loaded and matched its pinned hash); then one upload from a phone should show its flag. To update the DB-IP file, follow the steps at the top of `geo.py`.
 
