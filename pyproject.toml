@@ -4,8 +4,10 @@ version = "0.1.0"
 description = "Shared storage for Smilebox: a tiny FastAPI app on Modal"
 requires-python = ">=3.11"
 dependencies = [
+    "cryptography>=46,<51",
     "fastapi>=0.115",
     "pillow>=11",
+    "pyjwt[crypto]>=2.10",
 ]
 
 [dependency-groups]

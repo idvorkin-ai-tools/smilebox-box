@@ -23,8 +23,11 @@ image = (
         "fastapi==0.165.0",
         "starlette==1.10.0",
         "pillow==13.0.0",
+        # Verifies Neon Auth's EdDSA JWTs. Pinned to uv.lock.
+        "pyjwt[crypto]==2.15.1",
+        "cryptography==50.0.2",
     )
-    .add_local_python_source("server")
+    .add_local_python_source("server", "neon_auth")
 )
 DATA = "/data"
 
@@ -32,7 +35,10 @@ DATA = "/data"
 @app.function(
     image=image,
     volumes={DATA: volume},
-    secrets=[modal.Secret.from_name("smilebox-creator")],  # SMILEBOX_CREATOR_SECRET
+    secrets=[
+        modal.Secret.from_name("smilebox-creator"),  # SMILEBOX_CREATOR_SECRET (break-glass)
+        modal.Secret.from_name("smilebox-auth"),  # SMILEBOX_CREATOR_EMAILS: accounts that may make boxes
+    ],
     max_containers=1,
     scaledown_window=300,
     timeout=60,
@@ -42,7 +48,8 @@ DATA = "/data"
 def web() -> "FastAPI":
     import os
 
-    from server import PERMANENT_BOXES, create_app
+    from neon_auth import NeonAuth
+    from server import API_URL, NEON_AUTH_URL, PERMANENT_BOXES, create_app, creator_emails_from_env
 
     volume.reload()  # start from the committed state, not whatever a previous container left
     return create_app(
@@ -50,6 +57,8 @@ def web() -> "FastAPI":
         on_write=volume.commit,
         creator_secret=os.environ["SMILEBOX_CREATOR_SECRET"],
         permanent_boxes=PERMANENT_BOXES,
+        sign_in=NeonAuth(NEON_AUTH_URL, origin=API_URL),
+        creator_emails=creator_emails_from_env(),
     )
 
 

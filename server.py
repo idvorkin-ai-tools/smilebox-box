@@ -2,8 +2,11 @@
 
 Layout on disk (the Modal Volume in production, a tmp dir in tests):
 
-    <root>/boxes/<box_id>/meta.json     hashes of the two secrets + timestamps
+    <root>/boxes/<box_id>/meta.json     hashes of the two secrets, timestamps, settings, managers
     <root>/boxes/<box_id>/<smile_id>.jpg
+    <root>/auth/sessions.json           signed-in Smilebox sessions (hashes only) -> email
+
+Sign-in (owners and co-managers; guests never sign in) is relayed to Neon Auth by neon_auth.py.
 
 The app assumes ONE process owns <root> (Modal runs it with max_containers=1),
 which is what makes the in-memory lock and rate limiter correct.
@@ -21,6 +24,7 @@ import secrets
 import shutil
 import threading
 import time
+import urllib.parse
 from collections import defaultdict, deque
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -29,8 +33,10 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from PIL import Image
+
+from neon_auth import AuthError, Identity, SignIn, normal_email
 
 MAX_BYTES = 200 * 1024
 MAX_JSON_BYTES = 1024  # a settings change is a few dozen bytes
@@ -54,6 +60,21 @@ ACTIVITY_WRITE_EVERY = 3600  # bump last_activity on reads at most hourly, so re
 
 # The Smilebox site (GitHub Pages), idvork.in, and any localhost port for local previews.
 ALLOWED_ORIGINS = r"https://idvorkin-ai-tools\.github\.io|https://idvork\.in|http://localhost(:\d+)?"
+SITE_URL = "https://idvorkin-ai-tools.github.io/smilebox-box/"
+API_URL = "https://idvorkin--smilebox.us-east.modal.run"  # this server; a trusted domain on the Neon branch
+# Neon Auth for project muddy-bird-15666588, branch production (enabled 2026-12-02). Not a secret.
+NEON_AUTH_URL = "https://ep-wandering-firefly-bdpzbl1t.neonauth.c-8.us-east-2.aws.neon.tech/neondb/auth"
+
+SESSION_HEADER = "X-Session"
+SESSION_SECONDS = 30 * 24 * 3600
+MAX_SESSIONS = 10_000
+MAX_MANAGERS = 20  # people (owners + co-managers) attached to one box
+GOOGLE_PENDING_SECONDS = 600  # from "Continue with Google" to coming back
+MAX_GOOGLE_PENDING = 1000
+NONCE_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+PENDING_RE = re.compile(r"^[A-Za-z0-9_-]{22}$")
+# What each role may do, lowest first. Co-managers moderate; only owners delete the box or change who manages it.
+RANK = {"member": 1, "manager": 2, "owner": 3}
 
 # (requests, window seconds) per client IP, per action. Writes and reads count only once the key
 # checks out; requests with a missing or wrong key count in "denied", so a stranger on the same
@@ -63,6 +84,8 @@ RATE_LIMITS = {
     "write": (60, 60),
     "read": (600, 60),
     "denied": (60, 60),
+    "auth": (20, 3600),  # sign-in calls: each one costs a Neon round trip, a code costs an email
+    "code_email": (3, 900),  # codes sent to one address, so the server can't be used to spam someone
 }
 
 BOX_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16}$")
@@ -158,14 +181,31 @@ def create_app(
     clock: Callable[[], float] = time.time,
     creator_secret: str = "",
     permanent_boxes: frozenset[str] = frozenset(),
+    sign_in: SignIn | None = None,
+    creator_emails: frozenset[str] = frozenset(),
+    public_url: str = API_URL,
 ) -> FastAPI:
-    # Only someone holding the creator secret (Igor) can make boxes. No secret configured = nobody can.
+    # Boxes are made by a signed-in creator account (Igor) or, as break-glass, the creator secret.
+    # No secret and no creator emails configured = nobody can.
     creator_hash = _hash(creator_secret) if creator_secret else ""
+    creator_emails = frozenset(normal_email(e) for e in creator_emails)
     boxes_dir = Path(root) / "boxes"
     boxes_dir.mkdir(parents=True, exist_ok=True)
+    auth_dir = Path(root) / "auth"
+    auth_dir.mkdir(parents=True, exist_ok=True)
+    sessions_path = auth_dir / "sessions.json"
     lock = threading.RLock()
     limiter = RateLimiter(rate_limits or RATE_LIMITS)
     last_sweep = [0.0]
+    # Signed-in sessions: sha256(token) -> {email, created, expires}. One process owns the Volume,
+    # so this dict is the truth and sessions.json is its copy.
+    try:
+        sessions: dict[str, dict[str, Any]] = json.loads(sessions_path.read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        sessions = {}
+    # Google sign-ins in flight: pending id -> {challenge cookies, return_to, nonce, started}.
+    # ponytail: in memory, so a container restart mid-sign-in means "try again"; a Modal Dict if that bites.
+    google_pending: dict[str, dict[str, Any]] = {}
 
     app = FastAPI(title="smilebox", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -186,7 +226,7 @@ def create_app(
         CORSMiddleware,
         allow_origin_regex=ALLOWED_ORIGINS,
         allow_methods=["GET", "POST", "PATCH", "DELETE"],
-        allow_headers=[KEY_HEADER, CREATOR_HEADER, UNDO_HEADER, "Content-Type"],
+        allow_headers=[KEY_HEADER, CREATOR_HEADER, UNDO_HEADER, SESSION_HEADER, "Content-Type"],
         max_age=600,
     )
 
@@ -223,23 +263,83 @@ def create_app(
         if box_dir(box_id).exists():  # don't report a delete that didn't happen
             raise HTTPException(500, "the box could not be fully deleted; try again")
 
-    def authorize(request: Request, box_id: str, need_owner: bool, action: str | None) -> tuple[dict, str]:
-        """Return (meta, role), then count the request against `action`. Unknown box and wrong key
-        both answer 403, so ids can't be probed; those count against "denied" instead."""
+    # ---- signed-in sessions ----
+
+    def save_sessions() -> None:
+        tmp = auth_dir / "sessions.json.tmp"
+        tmp.write_text(json.dumps(sessions))
+        tmp.replace(sessions_path)
+        on_write()
+
+    def new_session(who: Identity) -> str:
+        token = "sbs_" + secrets.token_urlsafe(32)
+        now = clock()
+        with lock:
+            for h in [h for h, s in sessions.items() if s["expires"] <= now]:
+                del sessions[h]
+            while len(sessions) >= MAX_SESSIONS:  # drop the oldest
+                del sessions[min(sessions, key=lambda h: sessions[h]["created"])]
+            sessions[_hash(token)] = {"email": who.email, "created": now, "expires": now + SESSION_SECONDS}
+            save_sessions()
+        return token
+
+    def session_email(request: Request) -> str | None:
+        """The signed-in email for this request's X-Session, or None. The lookup is by SHA-256 of a
+        random 256-bit token, so there's nothing for timing to reveal."""
+        token = request.headers.get(SESSION_HEADER, "")
+        if not token:
+            return None
+        entry = sessions.get(_hash(token))
+        if entry is None or entry["expires"] <= clock():
+            return None
+        return entry["email"]
+
+    def is_creator(email: str | None) -> bool:
+        return email is not None and email in creator_emails
+
+    def authorize(request: Request, box_id: str, need: str, action: str | None) -> tuple[dict, str]:
+        """Return (meta, role), then count the request against `action`. The role is the best of what
+        the box key opens (join -> member, owner key -> owner) and what the signed-in account is on this
+        box (manager or owner). Unknown box, wrong key and too low a role all answer the same 403, so
+        ids can't be probed; those count against "denied" instead."""
         key = request.headers.get(KEY_HEADER, "")
         meta = read_meta(box_id)
         role = None
-        if meta is not None and key:
-            if _matches(key, meta["owner_hash"]):
-                role = "owner"
-            elif not need_owner and _matches(key, meta["join_hash"]):
-                role = "member"
-        if role is None or meta is None:  # role is only set when meta exists; this narrows meta
+        if meta is not None:
+            found = []
+            if key and _matches(key, meta["owner_hash"]):
+                found.append("owner")
+            elif key and _matches(key, meta["join_hash"]):
+                found.append("member")
+            email = session_email(request)
+            if email and email in meta.get("managers", {}):
+                found.append(meta["managers"][email])
+            if found:
+                role = max(found, key=RANK.__getitem__)
+        if role is None or meta is None or RANK[role] < RANK[need]:
             limit(request, "denied")
             raise HTTPException(403, "no such box, or wrong key")
         if action:
             limit(request, action)
         return meta, role
+
+    async def read_json(request: Request) -> dict:
+        raw = await read_capped(request, MAX_JSON_BYTES)
+        try:
+            body = json.loads(raw)
+        except ValueError as e:
+            raise HTTPException(400, "send JSON") from e
+        if not isinstance(body, dict):
+            raise HTTPException(400, "send a JSON object")
+        return body
+
+    def need_sign_in() -> SignIn:
+        if sign_in is None:
+            raise HTTPException(503, "sign-in isn't set up on this server")
+        return sign_in
+
+    def managers_list(meta: dict) -> list[dict[str, str]]:
+        return [{"email": e, "role": r} for e, r in sorted(meta.get("managers", {}).items())]
 
     def touch(box_id: str, meta: dict, force: bool = False) -> None:
         now = clock()
@@ -288,7 +388,9 @@ def create_app(
     def create_box(request: Request) -> dict[str, Any]:
         limit(request, "create")
         offered = request.headers.get(CREATOR_HEADER, "")
-        if not creator_hash or not offered or not _matches(offered, creator_hash):
+        email = session_email(request)
+        by_secret = bool(creator_hash and offered and _matches(offered, creator_hash))
+        if not by_secret and not is_creator(email):
             raise HTTPException(403, "only the Smilebox owner can make boxes")
         with lock:
             if sum(1 for _ in boxes_dir.iterdir()) >= MAX_BOXES:
@@ -307,6 +409,8 @@ def create_app(
                     "last_activity": now,
                     "max_smiles": DEFAULT_MAX_SMILES,
                     "when_full": "reject",
+                    # A creator signed in owns the box by account too, so any device they sign in on manages it.
+                    "managers": {email: "owner"} if is_creator(email) and email else {},
                 },
             )
             on_write()
@@ -320,11 +424,13 @@ def create_app(
     @app.get("/boxes/{box_id}/smiles")
     def list_smiles(box_id: str, request: Request) -> dict[str, Any]:
         with lock:
-            meta, role = authorize(request, box_id, need_owner=False, action="read")
+            meta, role = authorize(request, box_id, need="member", action="read")
             touch(box_id, meta)
             ids = smile_ids(box_id)
         return {
             "role": role,
+            # Only an owner sees who else manages the box (their emails).
+            **({"managers": managers_list(meta)} if role == "owner" else {}),
             "smiles": [{"id": i, "created": int(i[:13]) / 1000} for i in ids],
             **settings(meta),
             "expires": None
@@ -338,7 +444,7 @@ def create_app(
         # thread. Strangers never get a body read, and a full box never gets a decode.
         def check() -> None:
             with lock:
-                meta, _ = authorize(request, box_id, need_owner=False, action="write")
+                meta, _ = authorize(request, box_id, need="member", action="write")
                 cap = settings(meta)["max_smiles"]
                 if settings(meta)["when_full"] != "drop_oldest" and len(smile_ids(box_id)) >= cap:
                     raise HTTPException(409, f"This box is full ({cap} smiles).")
@@ -352,7 +458,7 @@ def create_app(
         with lock:
             # Check the key again (uncounted): the box may have been deleted, or the join link
             # replaced, while the image was decoding.
-            meta, _ = authorize(request, box_id, need_owner=False, action=None)
+            meta, _ = authorize(request, box_id, need="member", action=None)
             ids = smile_ids(box_id)
             cap = settings(meta)["max_smiles"]
             if len(ids) >= cap:
@@ -383,7 +489,7 @@ def create_app(
     @app.get("/boxes/{box_id}/smiles/{smile_id}")
     def get_smile(box_id: str, smile_id: str, request: Request) -> Response:
         with lock:
-            authorize(request, box_id, need_owner=False, action="read")
+            authorize(request, box_id, need="member", action="read")
             path = box_dir(box_id) / f"{smile_id}.jpg"
             if not SMILE_ID_RE.match(smile_id) or not path.exists():
                 raise HTTPException(404, "no such smile")
@@ -398,7 +504,7 @@ def create_app(
     @app.delete("/boxes/{box_id}/smiles/{smile_id}")
     def delete_smile(box_id: str, smile_id: str, request: Request) -> dict[str, str]:
         with lock:
-            meta, _ = authorize(request, box_id, need_owner=True, action="write")
+            meta, _ = authorize(request, box_id, need="manager", action="write")
             path = box_dir(box_id) / f"{smile_id}.jpg"
             if not SMILE_ID_RE.match(smile_id) or not path.exists():
                 raise HTTPException(404, "no such smile")
@@ -412,7 +518,7 @@ def create_app(
         """The uploader takes a smile back: box key plus that smile's undo token, within
         UNDO_SECONDS (+ grace) of the upload. Any failure is the same 403."""
         with lock:
-            meta, _ = authorize(request, box_id, need_owner=False, action="write")
+            meta, _ = authorize(request, box_id, need="member", action="write")
             offered = request.headers.get(UNDO_HEADER, "")
             undo_path = box_dir(box_id) / f"{smile_id}.undo"
             ok = False
@@ -432,21 +538,15 @@ def create_app(
     async def update_box(box_id: str, request: Request) -> dict[str, Any]:
         def check() -> None:
             with lock:
-                authorize(request, box_id, need_owner=True, action="write")
+                authorize(request, box_id, need="manager", action="write")
 
         await run_in_threadpool(check)  # key first: strangers never get their body read
-        raw = await read_capped(request, MAX_JSON_BYTES)
-        try:
-            body = json.loads(raw)
-        except ValueError as e:
-            raise HTTPException(400, "send JSON") from e
-        if not isinstance(body, dict):
-            raise HTTPException(400, "send a JSON object")
+        body = await read_json(request)
         return await run_in_threadpool(apply_settings, request, box_id, body)
 
     def apply_settings(request: Request, box_id: str, body: dict) -> dict:
         with lock:
-            meta, _ = authorize(request, box_id, need_owner=True, action=None)
+            meta, _ = authorize(request, box_id, need="manager", action=None)
             if "max_smiles" in body:
                 cap = body["max_smiles"]
                 if not isinstance(cap, int) or isinstance(cap, bool) or not 1 <= cap <= HARD_MAX_SMILES:
@@ -464,7 +564,7 @@ def create_app(
     def rotate_join_key(box_id: str, request: Request) -> dict[str, str]:
         """New join link; the old one stops working at once."""
         with lock:
-            meta, _ = authorize(request, box_id, need_owner=True, action="write")
+            meta, _ = authorize(request, box_id, need="manager", action="write")
             join_key = secrets.token_urlsafe(24)
             meta["join_hash"] = _hash(join_key)
             touch(box_id, meta, force=True)
@@ -474,9 +574,174 @@ def create_app(
     @app.delete("/boxes/{box_id}")
     def delete_box(box_id: str, request: Request) -> dict[str, str]:
         with lock:
-            authorize(request, box_id, need_owner=True, action="write")
+            authorize(request, box_id, need="owner", action="write")
             delete_box_files(box_id)
         return {"deleted": box_id}
+
+    # ---- who manages a box ----
+
+    @app.patch("/boxes/{box_id}/managers")
+    async def set_manager(box_id: str, request: Request) -> dict[str, Any]:
+        """Owner only. Body {email, role}: role "manager" or "owner" adds or changes, null removes.
+        An owner-key holder who is signed in claims the box for their account with their own email."""
+
+        def check() -> None:
+            with lock:
+                authorize(request, box_id, need="owner", action="write")
+
+        await run_in_threadpool(check)  # key first: strangers never get their body read
+        body = await read_json(request)
+        try:
+            email = normal_email(body.get("email"))
+        except AuthError as e:
+            raise HTTPException(400, str(e)) from e
+        role = body.get("role")
+        if role not in ("manager", "owner", None):
+            raise HTTPException(400, "role must be manager, owner or null")
+        return await run_in_threadpool(apply_manager, request, box_id, email, role)
+
+    def apply_manager(request: Request, box_id: str, email: str, role: str | None) -> dict[str, Any]:
+        with lock:
+            meta, _ = authorize(request, box_id, need="owner", action=None)
+            managers: dict[str, str] = dict(meta.get("managers", {}))
+            if role is None:
+                managers.pop(email, None)
+            else:
+                if email not in managers and len(managers) >= MAX_MANAGERS:
+                    raise HTTPException(409, f"A box can have at most {MAX_MANAGERS} people managing it.")
+                managers[email] = role
+            meta["managers"] = managers
+            touch(box_id, meta, force=True)
+            on_write()
+        return {"managers": managers_list(meta)}
+
+    # ---- sign-in (owners and co-managers only; guests never sign in) ----
+
+    @app.post("/auth/code")
+    async def auth_code(request: Request) -> dict[str, bool]:
+        """Email a sign-in code. No password anywhere: the code proves the address."""
+        limit(request, "auth")
+        neon = need_sign_in()
+        body = await read_json(request)
+        try:
+            email = normal_email(body.get("email"))
+        except AuthError as e:
+            raise HTTPException(400, str(e)) from e
+        if not limiter.allow(email, "code_email"):
+            raise HTTPException(429, "A code was just sent to that address. Check your email, or wait a few minutes.")
+        try:
+            await run_in_threadpool(neon.send_code, email)
+        except AuthError as e:
+            raise HTTPException(400, str(e)) from e
+        return {"sent": True}
+
+    @app.post("/auth/code/verify")
+    async def auth_code_verify(request: Request) -> dict[str, Any]:
+        limit(request, "auth")
+        neon = need_sign_in()
+        body = await read_json(request)
+        code = body.get("code")
+        try:
+            email = normal_email(body.get("email"))
+            if not isinstance(code, str):
+                raise AuthError("enter the code from the email")
+            who = await run_in_threadpool(neon.finish_code, email, code.strip())
+        except AuthError as e:
+            raise HTTPException(400, str(e)) from e
+        if who.email != email:  # never true for a code sign-in; refuse rather than guess
+            raise HTTPException(400, "that code is for a different address")
+        token = await run_in_threadpool(new_session, who)
+        return {"session": token, "email": who.email, "creator": is_creator(who.email)}
+
+    def safe_return(value: object) -> str:
+        """Where to send the browser after Google: only a page on an allowed origin, never anywhere else,
+        because the session rides on that redirect."""
+        if not isinstance(value, str) or len(value) > 512:
+            raise HTTPException(400, "bad return address")
+        parts = urllib.parse.urlsplit(value)
+        if not re.fullmatch(ALLOWED_ORIGINS, f"{parts.scheme}://{parts.netloc}") or parts.username or parts.password:
+            raise HTTPException(400, "bad return address")
+        return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path or "/", parts.query, ""))
+
+    @app.post("/auth/google")
+    async def auth_google(request: Request) -> dict[str, str]:
+        """Start Google sign-in. Body {return_to, nonce}; answers {url} for the page to open. The page
+        keeps the nonce in sessionStorage and accepts the session it comes back with only if it matches."""
+        limit(request, "auth")
+        neon = need_sign_in()
+        body = await read_json(request)
+        return_to = safe_return(body.get("return_to"))
+        nonce = body.get("nonce")
+        if not isinstance(nonce, str) or not NONCE_RE.match(nonce):
+            raise HTTPException(400, "bad nonce")
+        pending_id = secrets.token_urlsafe(16)
+        callback = f"{public_url}/auth/google/callback?p={pending_id}"
+        try:
+            url, challenge = await run_in_threadpool(neon.start_google, callback)
+        except AuthError as e:
+            raise HTTPException(502, str(e)) from e
+        now = clock()
+        with lock:
+            for p in [p for p, v in google_pending.items() if now - v["started"] > GOOGLE_PENDING_SECONDS]:
+                del google_pending[p]
+            if len(google_pending) >= MAX_GOOGLE_PENDING:
+                raise HTTPException(429, "slow down")
+            google_pending[pending_id] = {
+                "challenge": challenge,
+                "return_to": return_to,
+                "nonce": nonce,
+                "started": now,
+            }
+        return {"url": url}
+
+    @app.get("/auth/google/callback")
+    def auth_google_callback(request: Request) -> Response:
+        """Neon Auth sends the browser here after Google. Swap the verifier for the identity, make a
+        Smilebox session and hand it to the page in the URL fragment (never sent to a server)."""
+        limit(request, "auth")
+        pending_id = request.query_params.get("p", "")
+        verifier = request.query_params.get("neon_auth_session_verifier", "")
+        with lock:
+            pending = google_pending.pop(pending_id, None) if PENDING_RE.match(pending_id) else None
+        headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+        if pending is None or clock() - pending["started"] > GOOGLE_PENDING_SECONDS:
+            return RedirectResponse(SITE_URL + "#signin=expired", status_code=303, headers=headers)
+        back = pending["return_to"]
+        try:
+            if not verifier or len(verifier) > 512:
+                raise AuthError("no verifier")
+            who = need_sign_in().finish_google(verifier, pending["challenge"])
+        except AuthError:
+            return RedirectResponse(back + "#signin=failed", status_code=303, headers=headers)
+        token = new_session(who)
+        fragment = urllib.parse.urlencode({"session": token, "nonce": pending["nonce"]})
+        return RedirectResponse(f"{back}#{fragment}", status_code=303, headers=headers)
+
+    @app.get("/me")
+    def me(request: Request) -> dict[str, Any]:
+        """Who this session is, whether it may make boxes, and the boxes it manages."""
+        email = session_email(request)
+        if email is None:
+            limit(request, "denied")
+            raise HTTPException(401, "not signed in")
+        limit(request, "read")
+        boxes = []
+        with lock:
+            # ponytail: scans every meta.json (at most MAX_BOXES small files); an email -> boxes index if it grows.
+            for d in sorted(boxes_dir.iterdir()):
+                meta = read_meta(d.name) if d.is_dir() else None
+                if meta and email in meta.get("managers", {}):
+                    boxes.append({"id": d.name, "role": meta["managers"][email], "created": meta["created"]})
+        boxes.sort(key=lambda b: b["created"], reverse=True)
+        return {"email": email, "creator": is_creator(email), "boxes": boxes}
+
+    @app.delete("/auth/session")
+    def sign_out(request: Request) -> dict[str, bool]:
+        token = request.headers.get(SESSION_HEADER, "")
+        with lock:
+            if token and sessions.pop(_hash(token), None) is not None:
+                save_sessions()
+        return {"signed_out": True}
 
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, exc: HTTPException) -> JSONResponse:
@@ -485,9 +750,18 @@ def create_app(
     return app
 
 
+def creator_emails_from_env() -> frozenset[str]:
+    """SMILEBOX_CREATOR_EMAILS: comma-separated accounts that may make boxes (Igor's)."""
+    return frozenset(e for e in os.environ.get("SMILEBOX_CREATOR_EMAILS", "").split(",") if e.strip())
+
+
 def app_from_env() -> FastAPI:
+    from neon_auth import NeonAuth
+
     return create_app(
         Path(os.environ.get("SMILEBOX_DATA", "./data")),
         creator_secret=os.environ.get("SMILEBOX_CREATOR_SECRET", ""),
         permanent_boxes=PERMANENT_BOXES,
+        sign_in=NeonAuth(NEON_AUTH_URL, origin=API_URL),
+        creator_emails=creator_emails_from_env(),
     )
