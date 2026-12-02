@@ -387,6 +387,7 @@ main {
 
 #about-skip {
   align-self: center;
+  text-align: center;
   padding: 6px 12px;
   border: none;
   background: transparent;
@@ -792,9 +793,9 @@ main {
       <svg class="sb-arc" viewBox="0 0 132 66" aria-hidden="true"><path d="M8 8 Q66 92 124 8" fill="none" stroke="#ffc83d" stroke-width="12" stroke-linecap="round"/></svg>
       <div class="sb-about-title" role="heading" aria-level="2">This is a smilebox.</div>
       <p>Igor dreamed it up in 2012: look at the box to see the smiles inside, and smile at it to add yours.</p>
-      <p class="sb-consent">Your smile will be shared with everyone who has this box's link.</p>
+      <p class="sb-consent" id="about-consent">Your smile will be shared with everyone who has this box's link.</p>
       <button id="join-btn" type="button">Join the box</button>
-      <button id="about-skip" type="button">Not now</button>
+      <a id="about-skip" href="?local=1">Use it on my own (nothing uploaded)</a>
     </div>
     <!-- END ABOUT CARD -->
   </div>
@@ -864,6 +865,14 @@ const QR_LIB = 'vendor/qrcode-generator-1.4.4/qrcode.min.js' // vendored; matche
 const POLL_MS = 8000
 const BOX_ID_RE = /^[A-Za-z0-9_-]{16}$/
 
+// ---- THE SHARED SMILEBOX: PUBLIC BY DESIGN ----
+// Opening this page with no ?box= opens this box, so anyone who visits can see its smiles and add
+// one (after the "Join the box" card). This join key is meant to be public; it is not the owner key.
+// If the box is abused, its owner taps "New join link" and pastes the new key here (a site commit).
+// ?local=1 opens the on-device box instead; an explicit ?box= link always wins.
+const DEFAULT_BOX = { id: 'NtEquRJ9fJYt1MpW', join: 'P4pgtpND1cUuc0yc6nkyorxj3kn2-3hM' }
+// ---- END SHARED SMILEBOX ----
+
 function loadJson(key, fallback) {
   try {
     const v = localStorage.getItem(key)
@@ -900,8 +909,12 @@ function readBoxLink() {
       saveJson('smilebox.creator', creatorKey)
     }
   }
-  const id = params.get('box')
-  const offered = { join: hash.get('k') || '', owner: hash.get('owner') || '' }
+  // No ?box= and no ?local=1: open the shared Smilebox as if its join link had been followed.
+  // An owner's stored keys are left alone, so Igor's own device still gets the owner view.
+  const useDefault = params.get('box') === null && !params.has('local')
+  const id = useDefault ? DEFAULT_BOX.id : params.get('box')
+  const offered = useDefault ? { join: DEFAULT_BOX.join, owner: '' } : { join: hash.get('k') || '', owner: hash.get('owner') || '' }
+  if (useDefault && boxKeys[id] && boxKeys[id].owner) offered.join = ''
   if (id && BOX_ID_RE.test(id) && (offered.join || offered.owner)) {
     const entry = boxKeys[id]
     if (!entry && !offered.owner) {
@@ -921,6 +934,8 @@ const linkedBox = readBoxLink()
 window.addEventListener('hashchange', () => {
   if (/(^|[#&])(k|owner|creator)=/.test(location.hash)) location.reload()
 })
+// The on-device box's address. The bare page opens the shared Smilebox, so leaving a box goes here.
+const LOCAL_URL = () => location.pathname + '?local=1'
 let share = null // the open shared box: { id, key, owner, join, role, settings, smiles }
 
 // Hold a smile on screen for a second after it fades. This was 10 frames
@@ -1404,7 +1419,11 @@ async function enterShared(id) {
   share = { id, key: entry.owner || entry.join, owner: entry.owner || '', join: entry.join || '', role: null, settings: null, smiles: [] }
   app.dataset.mode = 'shared'
   loopPos = 0
-  setNote("Smiles you capture go into this shared box. Everyone with the box's link can see them.")
+  setNote(
+    id === DEFAULT_BOX.id
+      ? 'Smiles you capture go into the shared Smilebox. Anyone who opens this site can see them.'
+      : "Smiles you capture go into this shared box. Everyone with the box's link can see them."
+  )
   renderControls()
   await refreshShared()
   renderShare()
@@ -1421,7 +1440,7 @@ function exitShared() {
   share = null
   clearInterval(pollTimer)
   app.dataset.mode = 'local'
-  history.replaceState(null, '', location.pathname)
+  history.replaceState(null, '', LOCAL_URL())
   setNote('Your smiles stay on this device. Nothing is uploaded.')
   document.getElementById('smile-share').hidden = true
   document.getElementById('smile-admin').hidden = true
@@ -1723,6 +1742,10 @@ document.getElementById('make-box-btn').addEventListener('click', async e => {
 function showAbout(id) {
   app.dataset.mode = 'about'
   document.getElementById('smile-about').hidden = false
+  if (id === DEFAULT_BOX.id) {
+    document.getElementById('about-consent').textContent =
+      'This is the shared Smilebox: your smile will be shown to everyone who opens this site.'
+  }
   // Someone who scanned the QR lands on a long post: bring the box to them.
   document.getElementById('smile-box').scrollIntoView({ block: 'center' })
   document.getElementById('join-btn').onclick = () => {
@@ -1733,7 +1756,8 @@ function showAbout(id) {
     enterShared(id).catch(onShareError)
     startCamera()
   }
-  document.getElementById('about-skip').onclick = () => {
+  document.getElementById('about-skip').onclick = e => {
+    e.preventDefault() // same as following its ?local=1 link, without reloading the page
     document.getElementById('smile-about').hidden = true
     exitShared()
     startCamera()
@@ -1862,8 +1886,8 @@ async function run() {
   requestAnimationFrame(onFrame)
 }
 
-// Start: a box link opens the about card (or goes straight in for an owner or a returning member);
-// anything else is the local box, exactly as before shared boxes existed.
+// Start: a box link, or the bare page (the shared Smilebox), opens the about card (or goes straight
+// in for an owner or a returning member); ?local=1 is the on-device box, exactly as before shared boxes.
 // The about card is skipped only for a key the server confirmed as the owner's, or for someone
 // who already tapped Join on this device.
 startBox().then(async () => {
@@ -1877,10 +1901,10 @@ startBox().then(async () => {
   }
   const entry = linkedBox && linkedBox !== 'missing' && boxKeys[linkedBox]
   if (linkedBox === 'missing') {
-    history.replaceState(null, '', location.pathname)
+    history.replaceState(null, '', LOCAL_URL())
     setNote('This box link is missing its key. Ask whoever shared it for the whole link.')
   } else if (linkedBox && !entry) {
-    history.replaceState(null, '', location.pathname)
+    history.replaceState(null, '', LOCAL_URL())
     setNote("This box link doesn't open a box. The box may be gone, or its link replaced. Ask whoever shared it for a new link.")
   } else if (entry && !entry.owner && !entry.joined) {
     showAbout(linkedBox)

@@ -2,7 +2,9 @@
 
 Shared storage for [Smilebox](https://idvork.in/smilebox): a box that captures smiles. Igor makes a box, shows its QR code, and everyone who scans it can see the smiles inside and add their own. The box's owner can delete any smile, cap the box's size, replace the join link and delete the box.
 
-**Open it: https://idvorkin-ai-tools.github.io/smilebox-box/** (the story behind it: [idvork.in/smilebox](https://idvork.in/smilebox)).
+**Open it: https://idvorkin-ai-tools.github.io/smilebox-box/** opens the shared Smilebox, a public box anyone can look in and add a smile to (after a "Join the box" card). `?local=1` is the on-device version that uploads nothing. The story behind it: [idvork.in/smilebox](https://idvork.in/smilebox).
+
+The shared box's id and join key live in the `DEFAULT_BOX` block in `index.html`. If the owner makes a new join link, paste its `k` there and commit.
 
 This repo holds both halves: the page (`index.html`, served by GitHub Pages) and the server (one FastAPI file on [Modal](https://modal.com)).
 
@@ -44,9 +46,9 @@ uvx modal secret create smilebox-creator --from-json creator.json   # {"SMILEBOX
 MODAL_IMAGE_BUILDER_VERSION=2025.06 uvx modal deploy modal_app.py
 ```
 
-The creator unlocks "Make a shared box" on a device by opening `https://idvorkin-ai-tools.github.io/smilebox-box/#creator=<secret>` once.
+The creator unlocks "Make a shared box" on a device by opening `https://idvorkin-ai-tools.github.io/smilebox-box/?local=1#creator=<secret>` once (the button lives in the local box).
 
-Preview the page locally with `python3 -m http.server 4613` and open `http://localhost:4613/` (localhost is in the server's CORS list).
+Preview the page locally with `python3 -m http.server 4613` and open `http://localhost:4613/` (localhost is in the server's CORS list). The e2e test: `PAGE=http://localhost:4613/ CLIP=<face>.y4m NODE_PATH=<dir with playwright>/node_modules node tests/e2e_browser.cjs`; it never uploads to the shared Smilebox (its upload is blocked, and the owner view is mocked).
 
 ## API
 

@@ -10,6 +10,7 @@ const CREATOR = fs.readFileSync(`${os.homedir()}/.config/smilebox/creator-secret
 const DIR = process.env.OUT || require('os').tmpdir() // screenshots go here
 let failures = 0
 const check = (ok, msg) => { console.log((ok ? 'PASS ' : 'FAIL ') + msg); if (!ok) failures++ }
+const DEFAULT_BOX = 'NtEquRJ9fJYt1MpW' // the shared Smilebox the bare page opens; this test never uploads to it
 const KNOWN = /bootstrap\.bundle|recent-posts container not found|TensorFlow Lite XNNPACK|Failed to load resource.*(403|409)/
 
 async function newUser(browser, name) {
@@ -37,11 +38,57 @@ let cleanup = null // the box this run made; deleted below if the run dies befor
   const A = await newUser(browser, 'A')
   const B = await newUser(browser, 'B')
 
+  // The bare page opens the shared Smilebox behind the about card, and nothing is sent before Join.
+  {
+    const P = await newUser(browser, 'P')
+    const apiCalls = []
+    P.on('request', r => r.url().startsWith(API) && apiCalls.push(`${r.method()} ${new URL(r.url()).pathname}`))
+    await P.route(`${API}/boxes/${DEFAULT_BOX}/smiles`, r => (r.request().method() === 'POST' ? r.abort() : r.continue()))
+    await P.goto(PAGE)
+    await P.locator('#smile-about').waitFor({ state: 'visible', timeout: 20000 })
+    check(await P.evaluate(id => linkedBox === id && !cameraStarted, DEFAULT_BOX), 'bare page: about card for the shared Smilebox, camera off')
+    check(/everyone who opens this site/.test(await P.textContent('#about-consent')), 'bare page: consent line says the box is public')
+    check(apiCalls.length === 0, `bare page: nothing sent to the box server before Join (${apiCalls.join(', ') || 'none'})`)
+    await P.screenshot({ path: `${DIR}/s0_default_about.png` })
+    await P.locator('#join-btn').click()
+    await P.waitForFunction(id => share && share.id === id && share.role === 'member', DEFAULT_BOX, { timeout: 20000 })
+    check(!apiCalls.some(c => c.startsWith('POST')), 'joined the shared Smilebox as a member, nothing uploaded')
+    await P.context().close()
+
+    // ?local=1: the on-device box. A captured smile never reaches the server.
+    const L = await newUser(browser, 'L')
+    const localCalls = []
+    L.on('request', r => r.url().startsWith(API) && localCalls.push(r.url()))
+    await L.goto(`${PAGE}?local=1`)
+    await L.waitForFunction(() => debug.status === 'running', null, { timeout: 60000 })
+    check(await L.evaluate(() => app.dataset.mode === 'local' && document.getElementById('smile-about').hidden), '?local=1: local box, no about card')
+    await L.locator('#capture-btn').waitFor({ state: 'visible', timeout: 60000 })
+    await L.locator('#capture-btn').click()
+    await L.waitForFunction(() => mine.length === 1, null, { timeout: 15000 })
+    await L.waitForTimeout(1500)
+    check(localCalls.length === 0, `?local=1: captured a smile on the device and nothing went to the box server (${localCalls.length} requests)`)
+    await L.context().close()
+
+    // The owner's device (owner key stored for the shared box) skips the card and gets the owner view.
+    // The key here is fake and the server's answer is mocked, so the live box is never touched.
+    const O = await newUser(browser, 'O')
+    await O.addInitScript(id => localStorage.setItem('smilebox.boxes', JSON.stringify({ [id]: { join: 'fake-join', owner: 'fake-owner', joined: true } })), DEFAULT_BOX)
+    await O.route(`${API}/**`, r => r.request().method() === 'GET' && r.request().url().endsWith(`/boxes/${DEFAULT_BOX}/smiles`)
+      ? r.fulfill({ status: 200, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' },
+        body: JSON.stringify({ role: r.request().headers()['x-box-key'] === 'fake-owner' ? 'owner' : 'member', smiles: [], max_smiles: 100, hard_max_smiles: 500, when_full: 'reject', expires: 0 }) })
+      : r.abort())
+    await O.goto(PAGE)
+    await O.waitForFunction(() => share && share.role === 'owner', null, { timeout: 20000 })
+    check(await O.locator('#smile-about').isHidden() && await O.locator('#smile-admin').isVisible(), "owner's device: no about card, owner view of the shared Smilebox")
+    check(await O.evaluate(id => JSON.parse(localStorage.getItem('smilebox.boxes'))[id].owner === 'fake-owner', DEFAULT_BOX), "owner's device: stored owner key untouched")
+    await O.context().close()
+  }
+
   // A: a creator link unlocks "Make a shared box", and the secret leaves the address bar.
-  await A.goto(PAGE)
+  await A.goto(`${PAGE}?local=1`)
   check(await A.locator('#make-box-btn').isHidden(), 'no "Make a shared box" without the creator secret')
   check(await status(A, '/boxes', { method: 'POST' }) === 403, 'create without the creator secret is 403')
-  await A.goto(`${PAGE}#creator=${CREATOR}`)
+  await A.goto(`${PAGE}?local=1#creator=${CREATOR}`)
   await A.locator('#make-box-btn').waitFor({ state: 'visible' })
   check(!(await A.evaluate(() => location.href)).includes('#'), 'creator secret stripped from the URL')
   await A.locator('#smilebox-app').evaluate(e => e.scrollIntoView())

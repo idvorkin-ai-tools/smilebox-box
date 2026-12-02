@@ -4,21 +4,31 @@
 
 Open an issue on this repo for anything that doesn't expose people's data. For anything that does (a way to read or delete a box you don't hold a key for, a leaked key), open an issue saying only "security report, please contact me" and wait for a reply before sharing details.
 
+## The shared Smilebox is public
+
+The bare site (https://idvorkin-ai-tools.github.io/smilebox-box/, no `?box=`) opens one box, `NtEquRJ9fJYt1MpW`, the shared Smilebox. Its join key sits in a config block in `index.html` (`DEFAULT_BOX`), so **anyone who visits can see every smile in it and add one**. That is the point: it's the box Igor shares around. Everything below about join keys being secret does not apply to this box.
+
+- What still protects it: the about card (nothing is captured or uploaded until "Join the box"), the 10-second "Remove my smile", the cap (100 smiles) with the full policy set to refuse, so nobody can push other people's smiles out, the per-IP rate limits, and the owner's delete button.
+- The owner key for this box is not in the site. Only Igor's device (localStorage) and his owner link hold it.
+- **If it's abused:** the owner opens the box, taps "New join link" (every copy of the old key stops working at once), copies the new `k` from the join link into `DEFAULT_BOX.join` in `index.html`, and commits. **A rotation needs a site commit**: until the new build is on Pages, the bare site can't open the box and visitors fall back to the local box. The owner can also delete individual smiles, lower the cap, or delete the box.
+- The box expires like any other: 30 days after its last activity, and 90 days after it was made (about 2027-03-01) however busy it is. After that the bare site shows a "box is gone" note and the local box until a new box goes into `DEFAULT_BOX`.
+- `?local=1` (and "Use it on my own (nothing uploaded)" on the about card) is the on-device box: smiles stay in IndexedDB and nothing is uploaded.
+
 ## What's being protected
 
 | Asset           | Why it matters                                                                                       |
 | --------------- | ---------------------------------------------------------------------------------------------------- |
 | Smiles (JPEGs)  | Photos of people's faces, often at private gatherings. The most sensitive thing here.               |
-| Join keys       | Anyone holding one sees every face in that box and can add photos to it                              |
+| Join keys       | Anyone holding one sees every face in that box and can add photos to it (the shared Smilebox's join key is public on purpose) |
 | Owner keys      | Delete any smile or the whole box, change the cap, replace the join link                             |
 | Creator key     | Make new boxes, which is what stops strangers using this as free photo storage                       |
 
 ## Actors
 
 - **Igor**: holds the creator key and the owner keys of the boxes he makes.
-- **Members**: people Igor shared a join link or QR with. Trusted to see the box, not to moderate it.
+- **Members**: people Igor shared a join link or QR with, and anyone who opens the bare site (the shared Smilebox). Trusted to see the box, not to moderate it.
 - **Someone who got a join link second-hand**: a forwarded link or a photographed QR. Indistinguishable from a member; the answer is the owner's "New join link".
-- **Strangers on the internet**: hold no key.
+- **Strangers on the internet**: hold no key to any box except the shared Smilebox, whose join key is public (see above). For that box they are members.
 - **The operator**: whoever controls the Modal workspace (Igor).
 
 ## What each key can do
@@ -42,13 +52,13 @@ The creator key does not open existing boxes.
 - Compared with `hmac.compare_digest` on the hashes, so timing doesn't leak how much of a guess was right.
 - The creator key is a Modal Secret; the server holds it in memory and compares its hash the same way. If it's unset, creation is refused.
 - In transit: HTTPS only, keys in request headers (`X-Box-Key`, `X-Creator-Key`), never in URLs the server sees.
-- In the browser: keys arrive in the URL fragment (never sent to servers or in `Referer`), are moved to localStorage and stripped from the address bar on load. The page sets `referrer: no-referrer` and loads no analytics.
+- In the browser: keys arrive in the URL fragment (except the shared Smilebox's public join key, which is in the page itself) (never sent to servers or in `Referer`), are moved to localStorage and stripped from the address bar on load. The page sets `referrer: no-referrer` and loads no analytics.
 - A link's keys are trusted only as far as the server vouches for them: a key is stored as an owner key only if the server answers `role: owner` for it, a link can't replace a stored key unless the new one works, and a link can't replace the creator key without a confirmation.
 - Every script the page runs is served from this repo: MediaPipe Tasks Vision 1.2.3 (from the npm tarball, checked against the registry's sha512) and qrcode-generator 1.4.4 (checked against cdnjs's SRI hash) are vendored under `vendor/`. The page still loads the Fredoka font CSS from Google Fonts, the face model file from `storage.googleapis.com`, and the sample images from GitHub; none of those run code.
 
 ## Consent
 
-- Anyone opening a box link on a new device sees the about card ("Your smile will be shared with everyone who has this box's link") and nothing is captured or uploaded until they tap "Join the box". Only a key the server confirms as the owner's skips the card.
+- Anyone opening a box link, or the bare site, on a new device sees the about card ("Your smile will be shared with everyone who has this box's link"; for the shared Smilebox, "your smile will be shown to everyone who opens this site") and nothing is captured or uploaded until they tap "Join the box". Only a key the server confirms as the owner's skips the card.
 - Auto capture never uploads to someone else's box until the person has tapped on this visit (Join, or the Auto capture switch), even if they left it on in the local box.
 
 
