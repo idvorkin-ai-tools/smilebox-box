@@ -35,7 +35,7 @@ This repo holds both halves: the page (`index.html`, served by GitHub Pages) and
 | `tests/test_types.py`  | Runs `ty check` over the repo, so the test run fails on a type error             |
 | `tests/e2e_browser.cjs` | Two-phone browser test of the live server through the Smilebox page (Playwright, fake camera) |
 | `tests/test_auth.py`   | JWT verification (local Ed25519 key), the Neon relay (fake HTTP) and the sign-in, session and co-manager routes |
-| `tests/auth_browser.cjs` | The page's sign-in: email code, Google return and its nonce, co-manager view, "Link to my account" (Playwright, API stubbed) |
+| `tests/auth_browser.cjs` | The page's sign-in: email code, Google return and its nonce, co-manager view, "Link to my account", and the "Loading smiles" state on a slow server (Playwright, API stubbed) |
 | `analytics/umami_modal.py` | The self-hosted Umami (official `ghcr.io/umami-software/umami:3.5.0` image) on Modal, app `smilebox-umami` |
 | `analytics/make_secret.py` | Builds the Modal Secret `smilebox-umami` (Neon URLs, `APP_SECRET`) from `analytics/.env.local` without printing values |
 | `analytics/neon.ts`    | Neon project policy (`neon init` / `neon deploy`); `.env.local` it writes is gitignored |

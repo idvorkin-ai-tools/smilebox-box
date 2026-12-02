@@ -183,6 +183,121 @@ main {
   font-size: 1.5rem;
 }
 
+/* Waiting for smiles: a little face bounces and blinks. Opacity-only fade for the slow-server hint. */
+#smile-loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 24px;
+  text-align: center;
+  color: var(--sb-paper);
+  font-family: var(--sb-round);
+  font-size: 1.5rem;
+}
+
+#smile-loading[hidden] {
+  display: none;
+}
+
+.sb-load-face {
+  position: relative;
+  display: block;
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  background: var(--sb-sun);
+  box-shadow: inset 0 -5px 0 var(--sb-sun-deep);
+  animation: sb-bounce 1.1s cubic-bezier(0.3, 0, 0.4, 1) infinite;
+}
+
+.sb-load-face i {
+  position: absolute;
+  top: 24px;
+  width: 9px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--sb-ink);
+  animation: sb-blink 3.2s infinite;
+}
+
+.sb-load-face i:nth-child(1) {
+  left: 20px;
+}
+
+.sb-load-face i:nth-child(2) {
+  right: 20px;
+}
+
+.sb-load-face b {
+  position: absolute;
+  left: 20px;
+  right: 20px;
+  top: 38px;
+  height: 16px;
+  border: 5px solid var(--sb-ink);
+  border-top: 0;
+  border-radius: 0 0 20px 20px;
+}
+
+.sb-load-shadow {
+  display: block;
+  width: 48px;
+  height: 7px;
+  margin-top: -4px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.35);
+  animation: sb-shadow 1.1s cubic-bezier(0.3, 0, 0.4, 1) infinite;
+}
+
+.sb-load-dots span {
+  animation: sb-dot 1.4s infinite;
+}
+
+.sb-load-dots span:nth-child(2) {
+  animation-delay: 0.2s;
+}
+
+.sb-load-dots span:nth-child(3) {
+  animation-delay: 0.4s;
+}
+
+.sb-load-slow {
+  margin: 0;
+  font-size: 1rem;
+  color: var(--sb-mute);
+  opacity: 0;
+  animation: sb-fade 0.8s ease 6s forwards;
+}
+
+@keyframes sb-bounce {
+  0%, 100% { transform: translateY(0) scale(1.08, 0.92); }
+  45% { transform: translateY(-34px) scale(0.95, 1.05); }
+  90% { transform: translateY(0) scale(1.08, 0.92); }
+}
+
+@keyframes sb-shadow {
+  0%, 100% { transform: scaleX(1); opacity: 0.9; }
+  45% { transform: scaleX(0.6); opacity: 0.4; }
+}
+
+@keyframes sb-blink {
+  0%, 92%, 100% { transform: scaleY(1); }
+  96% { transform: scaleY(0.1); }
+}
+
+@keyframes sb-dot {
+  0%, 60%, 100% { opacity: 0.25; }
+  30% { opacity: 1; }
+}
+
+@keyframes sb-fade {
+  to { opacity: 1; }
+}
+
 .sb-pill {
   position: absolute;
   top: 12px;
@@ -836,6 +951,12 @@ main {
   #smile-box.flash #smile-flash {
     animation: none;
   }
+  .sb-load-face,
+  .sb-load-face i,
+  .sb-load-shadow,
+  .sb-load-dots span {
+    animation: none;
+  }
 }
 
 /* iOS Safari hides the default marker, so draw a chevron that turns when open. */
@@ -870,6 +991,12 @@ main {
     <img id="smile-img-a" alt="A smile in the box">
     <img id="smile-img-b" alt="A smile in the box">
     <div id="smile-empty">No smiles yet. Smile at the box!</div>
+    <div id="smile-loading" role="status" hidden>
+      <span class="sb-load-face" aria-hidden="true"><i></i><i></i><b></b></span>
+      <span class="sb-load-shadow" aria-hidden="true"></span>
+      <div>Loading smiles<span class="sb-load-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span></div>
+      <p class="sb-load-slow">Waking the box up. One moment.</p>
+    </div>
     <div id="smile-tag" class="sb-pill" hidden>Sample</div>
     <div id="smile-count" class="sb-pill" hidden></div>
     <div id="smile-flash"></div>
@@ -1306,9 +1433,19 @@ let shownKey = null
 let loopPos = 0
 let loopTimer = null
 
+// "Loading smiles": a shared box whose list hasn't arrived, or whose first smile is still coming.
+let opening = false // a box link is being checked with the server, before the box itself is entered
+
+function setLoading(on) {
+  document.getElementById('smile-loading').hidden = !on
+  document.getElementById('smile-box').dataset.loading = on ? '1' : ''
+}
+
 function showItem(item) {
   const box = document.getElementById('smile-box')
-  document.getElementById('smile-empty').hidden = !!item
+  const waiting = opening || (!!share && (share.loading || (!!item && shownKey === null)))
+  setLoading(waiting)
+  document.getElementById('smile-empty').hidden = !!item || waiting
   if (!item) {
     imgs.forEach(img => {
       img.onload = img.onerror = null
@@ -1331,6 +1468,7 @@ function showItem(item) {
     activeImg = 1 - activeImg
     shownKey = item.key
     box.dataset.shown = item.key
+    setLoading(false)
     document.getElementById('smile-tag').hidden = !(item.sample || share)
   }
   next.onerror = () => {
@@ -1564,6 +1702,7 @@ async function refreshShared() {
   const current = share
   const data = await (await boxApi(`/boxes/${current.id}/smiles`)).json()
   if (share !== current) return // left or deleted the box while this was in flight
+  share.loading = false
   share.role = data.role
   renderAutoSwitch()
   share.settings = { max: data.max_smiles, hardMax: data.hard_max_smiles, whenFull: data.when_full }
@@ -1634,7 +1773,7 @@ async function adoptLinkKeys(id) {
 
 async function enterShared(id) {
   const entry = boxKeys[id] || {} // no keys: a box this account manages
-  share = { id, key: entry.owner || entry.join, owner: entry.owner || '', join: entry.join || '', role: null, settings: null, smiles: [] }
+  share = { id, key: entry.owner || entry.join, owner: entry.owner || '', join: entry.join || '', role: null, settings: null, smiles: [], loading: true }
   app.dataset.mode = 'shared'
   loopPos = 0
   setNote(
@@ -1643,7 +1782,17 @@ async function enterShared(id) {
       : "Smiles you capture go into this shared box. Everyone with the box's link can see them."
   )
   renderControls()
-  await refreshShared()
+  renderBox() // shows "Loading smiles" at once, while the list is on its way
+  const entered = share
+  try {
+    await refreshShared()
+  } catch (e) {
+    if (share === entered) {
+      entered.loading = false
+      renderBox() // an error or empty state replaces the loading face
+    }
+    throw e
+  }
   renderShare()
   restartLoop()
   clearInterval(pollTimer)
@@ -2350,6 +2499,8 @@ async function run() {
 // The about card is skipped only for a key the server confirmed as the owner's, or for someone
 // who already tapped Join on this device.
 startBox().then(async () => {
+  opening = !!(linkedBox || linkedId)
+  if (opening) renderBox()
   renderControls()
   renderAccount()
   if (signInNote) {
@@ -2374,12 +2525,14 @@ startBox().then(async () => {
     try {
       const role = (await (await boxApi(`/boxes/${linkedId}/smiles`, { key: '' })).json()).role
       if (role === 'owner' || role === 'manager') {
+        opening = false
         enterShared(linkedId).catch(onShareError)
         startCamera()
         return
       }
     } catch (e) {}
   }
+  opening = false
   if (linkedBox === 'missing') {
     history.replaceState(null, '', LOCAL_URL())
     setNote('This box link is missing its key. Ask whoever shared it for the whole link.')

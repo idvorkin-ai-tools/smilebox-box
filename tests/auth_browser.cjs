@@ -198,6 +198,53 @@ async function open(browser, url, server, { sessionStorage: ss = {}, storage = {
     await ctx.close()
   }
 
+  {
+    // Cold server: "Loading smiles" shows while the list is on its way, then gives way to the empty state.
+    const server = stubServer({ sessionRole: 'owner' })
+    const slow = route => setTimeout(() => server.handler(route), 2500)
+    const { page, ctx } = await open(browser, `${ORIGIN}/?box=${BOX}`, { handler: r => (new URL(r.request().url()).pathname === `/boxes/${BOX}/smiles` ? slow(r) : server.handler(r)) }, {
+      storage: { 'smilebox.account': JSON.stringify({ session: SESSION, email: ME, creator: false }) },
+    })
+    await page.waitForTimeout(500)
+    check(await page.isVisible('#smile-loading'), 'loading: "Loading smiles" shows while the list is slow')
+    check((await page.textContent('#smile-loading')).includes('Loading smiles'), 'loading: the words are there')
+    check(await page.isHidden('#smile-empty'), 'loading: the empty message waits its turn')
+    await page.waitForSelector('#smile-loading', { state: 'hidden', timeout: 8000 })
+    check(await page.isVisible('#smile-empty'), 'loading: gone once the (empty) list arrives, empty message shows')
+    await ctx.close()
+  }
+
+  {
+    // The list is quick but the first smile's picture is slow: still "Loading smiles", then the smile.
+    const server = stubServer({ sessionRole: 'owner' })
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
+    const handler = route => {
+      const p = new URL(route.request().url()).pathname
+      if (p === `/boxes/${BOX}/smiles` && route.request().method() === 'GET') {
+        return route.fulfill({ status: 200, contentType: 'application/json', headers: { 'Access-Control-Allow-Origin': '*' }, body: JSON.stringify({ role: 'owner', smiles: [{ id: 'one' }], max_smiles: 100, hard_max_smiles: 500, when_full: 'reject', expires: null, managers: [] }) })
+      }
+      if (p === `/boxes/${BOX}/smiles/one`) return setTimeout(() => route.fulfill({ status: 200, contentType: 'image/png', headers: { 'Access-Control-Allow-Origin': '*' }, body: png }), 2000)
+      return server.handler(route)
+    }
+    const { page, ctx } = await open(browser, `${ORIGIN}/?box=${BOX}`, { handler }, {
+      storage: { 'smilebox.account': JSON.stringify({ session: SESSION, email: ME, creator: false }) },
+    })
+    await page.waitForTimeout(300)
+    check(await page.isVisible('#smile-loading'), 'loading: still shown while the first smile downloads')
+    await page.waitForSelector('#smile-loading', { state: 'hidden', timeout: 8000 })
+    check(await page.evaluate(() => document.getElementById('smile-box').dataset.shown === 'box-one'), 'loading: gone as the smile appears')
+    check(await page.isHidden('#smile-empty'), 'loading: no empty message with a smile showing')
+    await ctx.close()
+  }
+
+  {
+    // A box that errors out (gone) drops the loading face too.
+    const server = stubServer()
+    const { page, ctx } = await open(browser, `${ORIGIN}/?box=${BOX}#k=wrong-key`, server)
+    check(await page.isHidden('#smile-loading'), 'loading: not stuck after a refused box link')
+    await ctx.close()
+  }
+
   await browser.close()
   console.log(failures ? `${failures} FAILED` : 'all passed')
   process.exit(failures ? 1 : 0)
