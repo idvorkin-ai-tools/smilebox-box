@@ -42,13 +42,14 @@ DATA = "/data"
 def web() -> "FastAPI":
     import os
 
-    from server import create_app
+    from server import PERMANENT_BOXES, create_app
 
     volume.reload()  # start from the committed state, not whatever a previous container left
     return create_app(
         Path(DATA),
         on_write=volume.commit,
         creator_secret=os.environ["SMILEBOX_CREATOR_SECRET"],
+        permanent_boxes=PERMANENT_BOXES,
     )
 
 

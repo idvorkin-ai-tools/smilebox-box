@@ -217,6 +217,23 @@ def test_box_expires_after_30_idle_days(client: TestClient, clock: Clock, tmp_pa
     assert not (tmp_path / "boxes" / bid).exists()
 
 
+def test_permanent_box_never_expires(tmp_path: Path, clock: Clock) -> None:
+    keep, other = (make_box(TestClient(server.create_app(tmp_path, clock=clock, creator_secret=CREATOR))) for _ in "ab")
+    # Rebuild the app over the same data with one box marked permanent, as a deploy would.
+    app = server.create_app(tmp_path, clock=clock, creator_secret=CREATOR, permanent_boxes=frozenset({keep["box_id"]}))
+    c = TestClient(app)
+    clock.t += 400 * 86400  # past both the idle and the absolute limit
+    assert app.state.sweep() == 1
+    assert (tmp_path / "boxes" / keep["box_id"]).exists()
+    assert not (tmp_path / "boxes" / other["box_id"]).exists()
+    r = c.get(f"/boxes/{keep['box_id']}/smiles", headers=k(keep["join_key"]))
+    assert r.status_code == 200 and r.json()["expires"] is None
+
+
+def test_shared_box_is_permanent_in_production() -> None:
+    assert "NtEquRJ9fJYt1MpW" in server.PERMANENT_BOXES
+
+
 def test_sweep_deletes_expired_boxes(tmp_path: Path, clock: Clock) -> None:
     app = server.create_app(tmp_path, clock=clock, creator_secret=CREATOR)
     c = TestClient(app)

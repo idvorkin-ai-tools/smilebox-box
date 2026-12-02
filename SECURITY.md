@@ -11,7 +11,7 @@ The bare site (https://idvorkin-ai-tools.github.io/smilebox-box/, no `?box=`) op
 - What still protects it: the about card (nothing is captured or uploaded until "Join the box"), the 10-second "Remove my smile", the cap (100 smiles) with the full policy set to refuse, so nobody can push other people's smiles out, the per-IP rate limits, and the owner's delete button.
 - The owner key for this box is not in the site. Only Igor's device (localStorage) and his owner link hold it.
 - **If it's abused:** the owner opens the box, taps "New join link" (every copy of the old key stops working at once), copies the new `k` from the join link into `DEFAULT_BOX.join` in `index.html`, and commits. **A rotation needs a site commit**: until the new build is on Pages, the bare site can't open the box and visitors fall back to the local box. The owner can also delete individual smiles, lower the cap, or delete the box.
-- The box expires like any other: 30 days after its last activity, and 90 days after it was made (about 2027-03-01) however busy it is. After that the bare site shows a "box is gone" note and the local box until a new box goes into `DEFAULT_BOX`.
+- The box never expires: its id is in `PERMANENT_BOXES` in `server.py` (Igor, 2026-12-02). It is still capped and its owner can still delete smiles.
 - `?local=1` (and "Use it on my own (nothing uploaded)" on the about card) is the on-device box: smiles stay in IndexedDB and nothing is uploaded.
 
 ## What's being protected
@@ -70,7 +70,7 @@ The creator key does not open existing boxes.
 - Per box: owner-set cap of 1 to 500 smiles (default 100). Full boxes refuse uploads unless the owner chose "let the oldest go".
 - Server-wide: at most 2000 boxes.
 - Per IP: 10 box creations an hour, 60 writes and 600 reads a minute counted only after the key checks out, and a separate 60 a minute for requests with a missing or wrong key, so a stranger on the party Wi-Fi can't use up the guests' write budget.
-- Expiry: a box and its smiles are deleted 30 days after its last activity, and 90 days after it was made however busy it is.
+- Expiry: a box and its smiles are deleted 30 days after its last activity, and 90 days after it was made however busy it is. Boxes listed in `PERMANENT_BOXES` (only the shared Smilebox) never expire.
 - CORS allows only the Smilebox site (`idvorkin-ai-tools.github.io`), idvork.in and localhost. That stops other websites from driving a visitor's browser; it does nothing against scripts, which is why every route needs a key.
 - Image responses set `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`, so a deleted smile doesn't live on in browser caches.
 - The deployed image pins FastAPI, Starlette and Pillow to the versions in `uv.lock`.

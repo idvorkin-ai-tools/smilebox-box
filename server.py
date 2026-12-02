@@ -47,6 +47,9 @@ MAX_SCANS = 16
 EXPIRE_SECONDS = 30 * 24 * 3600  # idle
 MAX_AGE_SECONDS = 90 * 24 * 3600  # absolute, however busy the box is
 SWEEP_EVERY = 6 * 3600
+# Boxes that never expire: the shared Smilebox the bare site opens (its id is public in index.html).
+# Igor, Cockpit ask igor2-88g.1970 (2026-12-02): "Never expire it".
+PERMANENT_BOXES = frozenset({"NtEquRJ9fJYt1MpW"})
 ACTIVITY_WRITE_EVERY = 3600  # bump last_activity on reads at most hourly, so reads rarely write
 
 # The Smilebox site (GitHub Pages), idvork.in, and any localhost port for local previews.
@@ -154,6 +157,7 @@ def create_app(
     rate_limits: dict[str, tuple[int, int]] | None = None,
     clock: Callable[[], float] = time.time,
     creator_secret: str = "",
+    permanent_boxes: frozenset[str] = frozenset(),
 ) -> FastAPI:
     # Only someone holding the creator secret (Igor) can make boxes. No secret configured = nobody can.
     creator_hash = _hash(creator_secret) if creator_secret else ""
@@ -201,6 +205,8 @@ def create_app(
         except (FileNotFoundError, json.JSONDecodeError):
             return None
         now = clock()
+        if box_id in permanent_boxes:
+            return meta
         if now - meta["last_activity"] > EXPIRE_SECONDS or now - meta["created"] > MAX_AGE_SECONDS:
             delete_box_files(box_id)
             return None
@@ -321,7 +327,9 @@ def create_app(
             "role": role,
             "smiles": [{"id": i, "created": int(i[:13]) / 1000} for i in ids],
             **settings(meta),
-            "expires": min(meta["last_activity"] + EXPIRE_SECONDS, meta["created"] + MAX_AGE_SECONDS),
+            "expires": None
+            if box_id in permanent_boxes
+            else min(meta["last_activity"] + EXPIRE_SECONDS, meta["created"] + MAX_AGE_SECONDS),
         }
 
     @app.post("/boxes/{box_id}/smiles", status_code=201)
@@ -481,4 +489,5 @@ def app_from_env() -> FastAPI:
     return create_app(
         Path(os.environ.get("SMILEBOX_DATA", "./data")),
         creator_secret=os.environ.get("SMILEBOX_CREATOR_SECRET", ""),
+        permanent_boxes=PERMANENT_BOXES,
     )
