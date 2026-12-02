@@ -1045,7 +1045,7 @@ main {
   }
 }
 
-/* Sign-in: for box owners and co-managers only. Guests never see more than the header link. */
+/* Sign-in: optional for everyone. Guests find and remove their smiles; owners and co-managers manage boxes. */
 #smile-account {
   display: flex;
   flex-direction: column;
@@ -1116,6 +1116,49 @@ main {
 #account-error,
 #managers-error {
   color: var(--sb-alarm);
+}
+
+.sb-panel-subtitle {
+  margin: 6px 0 4px;
+  font-family: var(--sb-round);
+  font-size: 1.1rem;
+  font-weight: 600;
+  color: var(--sb-paper);
+}
+
+#my-smiles,
+#account-boxes-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--sb-line);
+}
+
+/* My smiles: one group per box, the same tiles as the owner's grid. */
+.sb-mine-box {
+  margin: 8px 0 0;
+  color: var(--sb-mute);
+  font-size: 0.85rem;
+}
+
+.sb-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 8px;
+}
+
+#about-signin {
+  align-self: center;
+  text-align: center;
+  padding: 0 12px;
+  border: none;
+  background: none;
+  color: var(--sb-mute);
+  font: inherit;
+  font-size: 0.85rem;
+  text-decoration: underline;
+  cursor: pointer;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1213,6 +1256,7 @@ main {
       <p class="sb-consent" id="about-consent">Your smile will be shared with everyone who has this box's link, with a flag for the country you're in.</p>
       <button id="join-btn" type="button">Join the box</button>
       <a id="about-skip" href="?local=1">Use it on my own (nothing uploaded)</a>
+      <button id="about-signin" type="button">Optional: sign in to remove your smiles later from any phone</button>
     </div>
     <!-- END ABOUT CARD -->
   </div>
@@ -1225,11 +1269,12 @@ main {
     <button id="leave-btn" type="button" hidden>Leave this box</button>
   </div>
   <p id="smile-note">Your smiles stay on this device. Nothing is uploaded.</p>
-  <!-- OWNER SIGN-IN: owners and co-managers only. Guests join with a link and never sign in. -->
-  <section id="smile-account" class="sb-panel" hidden aria-label="Owner sign-in">
+  <!-- SIGN-IN: optional, never needed to join a box. Guests sign in to find and remove their own
+       smiles later; owners and co-managers sign in to manage their boxes. -->
+  <section id="smile-account" class="sb-panel" hidden aria-label="Sign in">
     <div id="account-out">
-      <div class="sb-panel-title">Sign in to manage your boxes</div>
-      <p>For box owners and the people helping them. Guests never need to sign in.</p>
+      <div class="sb-panel-title">Sign in (optional)</div>
+      <p>Sign in to find and remove your smiles later, from any phone. You don't need an account to join a box. Box owners and co-managers sign in here too.</p>
       <div class="sb-row" style="margin-top:10px"><button id="google-btn" type="button" class="sb-primary">Continue with Google</button></div>
       <p id="account-or">or get a code by email</p>
       <form id="code-form" class="sb-row">
@@ -1244,13 +1289,22 @@ main {
     </div>
     <div id="account-in" hidden>
       <div class="sb-panel-title" id="account-who"></div>
-      <p id="account-boxes-empty">No boxes on this account yet. Open a box with its owner link and tap "Link to my account", or ask its owner to add you.</p>
-      <ul id="account-boxes"></ul>
+      <div id="my-smiles" hidden>
+        <div class="sb-panel-subtitle" id="my-smiles-title">My smiles</div>
+        <p id="my-smiles-note">Smiles you add while signed in are linked to this account, so you can remove them here from any phone, any time. Others in the box don't see who took them.</p>
+        <p id="my-smiles-empty">None yet. Smiles you add while signed in show up here.</p>
+        <div id="my-smiles-list"></div>
+      </div>
+      <div id="account-boxes-wrap">
+        <div class="sb-panel-subtitle" id="account-boxes-title">Boxes you manage</div>
+        <p id="account-boxes-empty">Manage a box? Open it with its owner link and tap "Link to my account", or ask its owner to add you.</p>
+        <ul id="account-boxes"></ul>
+      </div>
       <div class="sb-row"><button id="signout-btn" type="button">Sign out</button></div>
     </div>
     <p id="account-error" role="alert"></p>
   </section>
-  <!-- END OWNER SIGN-IN -->
+  <!-- END SIGN-IN -->
   <section id="smile-share" class="sb-panel" hidden aria-label="Share this box">
     <div id="share-qr"></div>
     <div id="share-text">
@@ -1417,7 +1471,7 @@ let linkKeys = null
 // Auto capture in someone else's box waits for a tap on this visit (Join, or the switch).
 let sharedAutoOk = false
 
-// ---- Owner sign-in (server.py relays to Neon Auth) ----
+// ---- Sign-in (server.py relays to Neon Auth): optional for everyone ----
 // The server hands back its own session token: in the URL fragment after Google (never sent to a
 // server), or in the answer to an email code. It lives in localStorage like the box keys and rides
 // in the X-Session header. { session, email, creator } once /me has vouched for it.
@@ -2112,6 +2166,9 @@ function offerUndo(boxId, added, auto) {
   undo = { boxId, id: added.id, token: added.undo_token, until, timer: setInterval(tick, 250) }
   btn.hidden = false
   tick()
+  document.getElementById('undo-note').textContent = added.mine
+    ? 'Added. Others can see it. Also in My smiles.'
+    : 'Added. Others can see it.'
   if (auto && noticePending) showNotice()
   else document.getElementById('undo-note').hidden = false
 }
@@ -2190,6 +2247,7 @@ async function removeMine(boxId, id, token) {
     await boxApi(`/boxes/${boxId}/smiles/${id}/undo`, { method: 'DELETE', headers: { 'X-Undo-Token': token } })
     track('undo', kind)
     toast('Your smile is out of the box.', 2500)
+    if (account && !accountPanel.hidden) loadMySmiles()
   } catch (e) {
     if (e.status === 403) {
       toast('Too late to remove it. The box owner can still delete it.')
@@ -2232,6 +2290,7 @@ async function uploadSmile(blob, auto = false) {
     rememberVisit(share.id, added)
     offerUndo(share.id, added, auto)
   }
+  if (added.mine && !accountPanel.hidden) loadMySmiles()
   await refreshShared().catch(onShareError)
   return true
 }
@@ -2486,7 +2545,7 @@ document.getElementById('make-box-btn').addEventListener('click', async e => {
   }
 })
 
-// ---- Owner sign-in and co-managers ----
+// ---- Sign-in, My smiles and co-managers ----
 
 const accountPanel = document.getElementById('smile-account')
 function accountError(text) {
@@ -2506,6 +2565,8 @@ function renderAccount() {
 function signedOut(note) {
   account = null
   saveJson('smilebox.account', undefined)
+  setMySmiles([])
+  document.getElementById('my-smiles').hidden = true
   renderAccount()
   if (note) accountError(note)
 }
@@ -2536,7 +2597,109 @@ async function refreshAccount() {
     list.append(li)
   })
   document.getElementById('account-boxes-empty').hidden = me.boxes.length > 0
+  // A guest who manages nothing sees just the one hint line, not an empty heading.
+  document.getElementById('account-boxes-title').hidden = me.boxes.length === 0
   renderAccount()
+  await loadMySmiles()
+}
+
+// My smiles: what this account took while signed in, in any box, from any device. The server
+// finds them by a per-box HMAC of the account; it never tells anyone else who took a smile.
+let mySmiles = [] // { box, id, created, country, url }
+async function loadMySmiles() {
+  const section = document.getElementById('my-smiles')
+  if (!account) {
+    setMySmiles([])
+    section.hidden = true
+    return
+  }
+  let got
+  try {
+    got = await (await boxApi('/me/smiles', { key: '' })).json()
+  } catch (e) {
+    // 404 (an older server) or 503 (not set up): no section. Anything else keeps what's shown.
+    if (e.status === 404 || e.status === 503) section.hidden = true
+    if (e.status === 401) signedOut('You were signed out. Sign in again to see your smiles.')
+    return
+  }
+  section.hidden = false
+  setMySmiles(got.smiles || [])
+}
+
+function setMySmiles(list) {
+  const old = new Map(mySmiles.map(m => [`${m.box}/${m.id}`, m]))
+  mySmiles = list.map(s => ({ ...s, url: old.get(`${s.box}/${s.id}`)?.url || null }))
+  const kept = new Set(mySmiles.map(m => `${m.box}/${m.id}`))
+  old.forEach((m, k) => {
+    if (!kept.has(k) && m.url) URL.revokeObjectURL(m.url)
+  })
+  renderMySmiles()
+}
+
+function renderMySmiles() {
+  document.getElementById('my-smiles-empty').hidden = mySmiles.length > 0
+  const holder = document.getElementById('my-smiles-list')
+  const groups = new Map()
+  mySmiles.forEach(m => groups.set(m.box, [...(groups.get(m.box) || []), m]))
+  holder.replaceChildren(
+    ...[...groups].flatMap(([box, items]) => {
+      const label = document.createElement('div')
+      label.className = 'sb-mine-box'
+      const newest = new Date(items[0].created * 1000).toLocaleDateString()
+      label.textContent = box === DEFAULT_BOX.id ? 'The shared Smilebox' : `A shared box, ${newest}`
+      const grid = document.createElement('div')
+      grid.className = 'sb-grid'
+      items.forEach(m => grid.append(myTile(m)))
+      return [label, grid]
+    })
+  )
+}
+
+function myTile(m) {
+  const tile = document.createElement('div')
+  tile.className = 'sb-tile'
+  tile.dataset.id = m.id
+  const img = document.createElement('img')
+  img.alt = 'Your smile'
+  const x = document.createElement('button')
+  x.type = 'button'
+  x.className = 'sb-x'
+  x.textContent = '×'
+  x.setAttribute('aria-label', 'Remove this smile from its box')
+  x.addEventListener('click', () => removeMySmile(m, tile))
+  tile.append(img, flagBadge(m.country), x)
+  if (m.url) img.src = m.url
+  else {
+    boxApi(`/me/smiles/${m.box}/${m.id}`, { key: '' })
+      .then(r => r.blob())
+      .then(blob => {
+        if (!mySmiles.includes(m)) return
+        m.url = URL.createObjectURL(blob)
+        img.src = m.url
+      })
+      .catch(() => {})
+  }
+  return tile
+}
+
+async function removeMySmile(m, tile) {
+  if (!confirm('Remove this smile from its box? Nobody will see it there again.')) return
+  tile.classList.add('sb-going')
+  try {
+    await boxApi(`/me/smiles/${m.box}/${m.id}`, { method: 'DELETE', key: '' })
+  } catch (e) {
+    if (e.status !== 404) {
+      tile.classList.remove('sb-going')
+      toast("That smile wasn't removed. Try again.")
+      return
+    }
+  }
+  setMySmiles(mySmiles.filter(s => s !== m))
+  forgetVisit(m.box, m.id) // its visit token, if this tab has one, has nothing left to remove
+  if (share && share.id === m.box) {
+    if (undo && undo.id === m.id) clearUndo()
+    await refreshShared().catch(onShareError)
+  } else renderVisit()
 }
 
 function openManagedBox(id) {
@@ -2725,6 +2888,12 @@ function showAbout(id) {
     document.getElementById('smile-about').hidden = true
     enterShared(id).catch(onShareError)
     startCamera()
+  }
+  document.getElementById('about-signin').hidden = !!(account && account.email)
+  document.getElementById('about-signin').onclick = () => {
+    accountPanel.hidden = false
+    accountError('')
+    accountPanel.scrollIntoView({ behavior: 'smooth', block: 'center' })
   }
   document.getElementById('about-skip').onclick = e => {
     e.preventDefault() // same as following its ?local=1 link, without reloading the page

@@ -1,6 +1,6 @@
 # smilebox-box
 
-Shared storage for [Smilebox](https://idvork.in/smilebox): a box that captures smiles. Igor makes a box, shows its QR code, and everyone who scans it can see the smiles inside and add their own. The box's owner can delete any smile, cap the box's size, replace the join link and delete the box. Owners can sign in (Google or an emailed code) to manage their boxes from any phone, and add co-managers by email; guests never sign in.
+Shared storage for [Smilebox](https://idvork.in/smilebox): a box that captures smiles. Igor makes a box, shows its QR code, and everyone who scans it can see the smiles inside and add their own. The box's owner can delete any smile, cap the box's size, replace the join link and delete the box. Owners can sign in (Google or an emailed code) to manage their boxes from any phone, and add co-managers by email. Guests may sign in too, never needing to: smiles they take signed in show up under "My smiles", where they can remove them from any phone at any time. Each smile shows a flag for the country it was taken in (an offline IP lookup on the server; the IP isn't kept).
 
 **Open it: https://idvorkin-ai-tools.github.io/smilebox-box/** opens the shared Smilebox, a public box anyone can look in and add a smile to (after a "Join the box" card). `?local=1` is the on-device version that uploads nothing. The story behind it: [idvork.in/smilebox](https://idvork.in/smilebox).
 
@@ -36,6 +36,8 @@ This repo holds both halves: the page (`index.html`, served by GitHub Pages) and
 | `tests/test_types.py`  | Runs `ty check` over the repo, so the test run fails on a type error             |
 | `tests/e2e_browser.cjs` | Two-phone browser test of the live server through the Smilebox page (Playwright, fake camera) |
 | `tests/test_geo.py`    | The country lookup, the pinned file's hashes, and that only the ISO code (never the IP) is stored |
+| `tests/test_guests.py` | Guest tags (per-box HMAC, never the email or returned), My smiles across boxes, the same 404 for anything not yours, no box powers for guests, the co-manager who is a guest elsewhere |
+| `tests/guests_browser.cjs` | Guest sign-in in the page: the about card's optional link, a signed-in capture landing in My smiles with its flag, removing from there with no box key, an older server, signing out (Playwright, API stubbed) |
 | `tests/flags_browser.cjs` | Flags on the looping smile and the owner's tiles, none for a smile without a country, a bad code never rendered (Playwright, API stubbed) |
 | `tests/test_auth.py`   | JWT verification (local Ed25519 key), the Neon relay (fake HTTP) and the sign-in, session and co-manager routes |
 | `tests/auth_browser.cjs` | The page's sign-in: email code, Google return and its nonce, co-manager view, "Link to my account", and the "Loading smiles" state on a slow server (Playwright, API stubbed) |
@@ -55,11 +57,12 @@ That includes `ty check` (`tests/test_types.py`). New and changed Python is full
 
 ## Deploy
 
-Needs the Modal CLI logged in (`uvx modal token new`), a Modal Secret named `smilebox-creator` holding `SMILEBOX_CREATOR_SECRET` (the break-glass key that may create boxes), and `smilebox-auth` holding `SMILEBOX_CREATOR_EMAILS` (comma-separated accounts that may create boxes):
+Needs the Modal CLI logged in (`uvx modal token new`), a Modal Secret named `smilebox-creator` holding `SMILEBOX_CREATOR_SECRET` (the break-glass key that may create boxes), `smilebox-auth` holding `SMILEBOX_CREATOR_EMAILS` (comma-separated accounts that may create boxes), and `smilebox-guest` holding `SMILEBOX_GUEST_SALT` (keys the guest tags; make it once and never change it, or every "My smiles" link is lost):
 
 ```bash
 uvx modal secret create smilebox-creator --from-json creator.json   # {"SMILEBOX_CREATOR_SECRET": "..."}
 uvx modal secret create smilebox-auth SMILEBOX_CREATOR_EMAILS=you@example.com
+uvx modal secret create smilebox-guest SMILEBOX_GUEST_SALT="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"   # once, ever
 MODAL_IMAGE_BUILDER_VERSION=2025.06 uvx modal deploy modal_app.py
 ```
 
@@ -79,7 +82,7 @@ MODAL_IMAGE_BUILDER_VERSION=2025.06 uvx modal deploy umami_modal.py
 
 The Umami image is Alpine, so the Modal image adds Alpine's own Python. It scales to zero; a cold start (start script, migration check, Neon wake) takes 20 to 30 seconds (a minute on the first deploy), and the tracker's request waits for it. To bump Umami, change `UMAMI_IMAGE`, redeploy, and diff the server's `/script.js` against `vendor/umami.js` (payload and `/api/send` must still match).
 
-The sign-in browser test: `NODE_PATH=<dir with playwright>/node_modules node tests/auth_browser.cjs`. Preview the page locally with `python3 -m http.server 4613` and open `http://localhost:4613/` (localhost is in the server's CORS list). The usage-count test: `NODE_PATH=<dir with playwright>/node_modules node tests/umami_browser.cjs`. The capture test: `NODE_PATH=<dir with playwright>/node_modules node tests/capture_browser.cjs [screenshot.png]`. The flags test: `NODE_PATH=<dir with playwright>/node_modules node tests/flags_browser.cjs [shot-prefix]`. The e2e test: `PAGE=http://localhost:4613/ CLIP=<face>.y4m NODE_PATH=<dir with playwright>/node_modules node tests/e2e_browser.cjs`; it never uploads to the shared Smilebox (its upload is blocked, and the owner view is mocked).
+The sign-in browser test: `NODE_PATH=<dir with playwright>/node_modules node tests/auth_browser.cjs`. Preview the page locally with `python3 -m http.server 4613` and open `http://localhost:4613/` (localhost is in the server's CORS list). The usage-count test: `NODE_PATH=<dir with playwright>/node_modules node tests/umami_browser.cjs`. The capture test: `NODE_PATH=<dir with playwright>/node_modules node tests/capture_browser.cjs [screenshot.png]`. The flags test: `NODE_PATH=<dir with playwright>/node_modules node tests/flags_browser.cjs [shot-prefix]`. The guest sign-in test: `NODE_PATH=<dir with playwright>/node_modules node tests/guests_browser.cjs [screenshot.png]`. The e2e test: `PAGE=http://localhost:4613/ CLIP=<face>.y4m NODE_PATH=<dir with playwright>/node_modules node tests/e2e_browser.cjs`; it never uploads to the shared Smilebox (its upload is blocked, and the owner view is mocked).
 
 ## API
 
@@ -101,6 +104,9 @@ Every box call sends its key in the `X-Box-Key` header: the join key (view and a
 | `POST /auth/code/verify`             | anyone (rate-limited)          | `{email, code}` → `{session, email, creator}`                                            |
 | `POST /auth/google`                  | anyone (rate-limited)          | `{return_to, nonce}` → `{url}` to open; comes back to `return_to#session=…&nonce=…`      |
 | `GET /me`                            | signed in                      | `{email, creator, boxes: [{id, role, created}]}`                                         |
+| `GET /me/smiles`                     | signed in                      | The smiles this account took while signed in, every box, newest first: `[{box, id, created, country}]` |
+| `GET /me/smiles/{box}/{smile}`       | signed in, the smile's taker   | The image                                                                                |
+| `DELETE /me/smiles/{box}/{smile}`    | signed in, the smile's taker   | Removes it, any time; anything not yours is a 404                                        |
 | `DELETE /auth/session`               | signed in                      | Signs out                                                                                |
 
 ## Follow-ups

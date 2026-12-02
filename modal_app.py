@@ -44,6 +44,9 @@ DATA = "/data"
     secrets=[
         modal.Secret.from_name("smilebox-creator"),  # SMILEBOX_CREATOR_SECRET (break-glass)
         modal.Secret.from_name("smilebox-auth"),  # SMILEBOX_CREATOR_EMAILS: accounts that may make boxes
+        # SMILEBOX_GUEST_SALT: keys the HMAC that links a signed-in guest's smiles to their account.
+        # Lose or change it and every "My smiles" link is gone (the smiles stay in their boxes).
+        modal.Secret.from_name("smilebox-guest"),
     ],
     max_containers=1,
     scaledown_window=300,
@@ -67,6 +70,7 @@ def web() -> "FastAPI":
         sign_in=NeonAuth(NEON_AUTH_URL, origin=API_URL),
         creator_emails=creator_emails_from_env(),
         country_of=load_countries(Path(DBIP_REMOTE)),
+        guest_salt=os.environ["SMILEBOX_GUEST_SALT"],
     )
 
 
