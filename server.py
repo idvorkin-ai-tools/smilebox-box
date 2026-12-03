@@ -31,7 +31,8 @@ import threading
 import time
 import urllib.parse
 from collections import defaultdict, deque
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 
@@ -43,6 +44,7 @@ from PIL import Image
 
 import faces
 from neon_auth import AuthError, Identity, SignIn, normal_email
+from telemetry import UNMATCHED, Store, Telemetry
 
 MAX_BYTES = 200 * 1024
 MAX_JSON_BYTES = 1024  # a settings change is a few dozen bytes
@@ -62,6 +64,8 @@ SWEEP_EVERY = 6 * 3600
 # Boxes that never expire: the shared Smilebox the bare site opens (its id is public in index.html).
 # Igor, Cockpit ask igor2-88g.1970 (2026-12-02): "Never expire it".
 PERMANENT_BOXES = frozenset({"NtEquRJ9fJYt1MpW"})
+# Whose owner key reads the server's timing spans (GET /telemetry/spans): the shared Smilebox's.
+TELEMETRY_BOX = "NtEquRJ9fJYt1MpW"
 ACTIVITY_WRITE_EVERY = 3600  # bump last_activity on reads at most hourly, so reads rarely write
 BACKFILL_BATCH = 40  # smiles embedded per backfill call: well inside the 60 s request timeout
 BACKFILL_TRIES = 3  # a smile whose embedding keeps failing is skipped after this many backfills
@@ -212,6 +216,9 @@ def create_app(
     country_of: Callable[[str], str | None] | None = None,
     guest_salt: str = "",
     face_of: Callable[[bytes], list[float] | None] | None = None,
+    telemetry_box: str = "",
+    span_store: Store | None = None,
+    telemetry_flush_every: float = 30.0,
 ) -> FastAPI:
     # Boxes are made by a signed-in creator account (Igor) or, as break-glass, the creator secret.
     # No secret and no creator emails configured = nobody can.
@@ -237,7 +244,14 @@ def create_app(
     # ponytail: in memory, so a container restart mid-sign-in means "try again"; a Modal Dict if that bites.
     google_pending: dict[str, dict[str, Any]] = {}
 
-    app = FastAPI(title="smilebox", docs_url=None, redoc_url=None, openapi_url=None)
+    tel = Telemetry(span_store, flush_every=telemetry_flush_every)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
+        yield
+        await run_in_threadpool(tel.ring.flush)  # the container is stopping: keep its last spans
+
+    app = FastAPI(title="smilebox", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
     @app.middleware("http")
     async def refuse_big_bodies(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
@@ -250,6 +264,28 @@ def create_app(
         if declared > MAX_REQUEST_BYTES:
             return JSONResponse({"error": f"request bodies must be at most {MAX_BYTES // 1024} KB"}, status_code=413)
         return await call_next(request)
+
+    @app.middleware("http")
+    async def time_requests(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+        # One span per request: method, route template (never the path), status, sizes, duration.
+        # Telemetry reads aren't recorded, or the puller's polls would fill the ring.
+        if request.url.path.startswith("/telemetry/"):
+            return await call_next(request)
+        with tel.server_span(request.method) as span:
+            status = 500
+            try:
+                size = int(request.headers.get("content-length", ""))
+                span.set_attribute("http.request.body.size", size)
+            except ValueError:
+                pass
+            try:
+                response = await call_next(request)
+                status = response.status_code
+                if response.headers.get("content-length", "").isdigit():
+                    span.set_attribute("http.response.body.size", int(response.headers["content-length"]))
+                return response
+            finally:
+                tel.name_request(span, request.method, getattr(request.scope.get("route"), "path", None), status)
 
     # Added last = outermost, so 403/413/429 responses still carry CORS headers.
     app.add_middleware(
@@ -477,6 +513,7 @@ def create_app(
             ids = smile_ids(box_id)
         entries = meta.get("smiles", {})
         manager = RANK[role] >= RANK["manager"]
+        tel.note({"smilebox.smiles": len(ids)})
         return {
             "role": role,
             # Only an owner sees who else manages the box (their emails).
@@ -503,11 +540,18 @@ def create_app(
 
         await run_in_threadpool(check)
         data = await read_capped(request, MAX_BYTES)
-        jpeg = await run_in_threadpool(clean_jpeg, data)
+        jpeg = await run_in_threadpool(timed_clean_jpeg, data)
         # Only a page that showed the about card's face-grouping line (consent 3) gets grouped; an
         # older tab or any other client's smile stays ungrouped (security review 2026-12-02, finding 3).
         face = await run_in_threadpool(embed, jpeg) if consented(request) else NO_CONSENT
         return await run_in_threadpool(store_smile, request, box_id, jpeg, face)
+
+    def timed_clean_jpeg(data: bytes) -> bytes:
+        with tel.child("clean_jpeg"):
+            tel.note({"smilebox.bytes_in": len(data)})
+            jpeg = clean_jpeg(data)
+            tel.note({"smilebox.bytes_out": len(jpeg)})
+            return jpeg
 
     def consented(request: Request) -> bool:
         offered = request.headers.get(CONSENT_HEADER, "")
@@ -518,14 +562,16 @@ def create_app(
         (grouping off, or the models failed): left for a backfill. Never fails an upload."""
         if face_of is None:
             return False
-        try:
-            vec = face_of(jpeg)
-            if vec is not None:
-                faces.encode(vec)  # NaN, inf or the wrong length raise here, not later under the lock
-            return vec
-        except Exception as e:
-            print(f"smilebox: face embedding failed: {type(e).__name__}")
-            return False
+        with tel.child("face.embed"):
+            try:
+                vec = face_of(jpeg)
+                if vec is not None:
+                    faces.encode(vec)  # NaN, inf or the wrong length raise here, not later under the lock
+                tel.note({"smilebox.face_found": vec is not None})
+                return vec
+            except Exception as e:
+                print(f"smilebox: face embedding failed: {type(e).__name__}")
+                return False
 
     def note_face(
         entries: dict[str, dict[str, Any]], smile_id: str, face: list[float] | Literal["no-consent"] | None
@@ -550,8 +596,11 @@ def create_app(
         """The uploader's country, looked up offline from the client IP. Only the code is kept."""
         if country_of is None:
             return None
-        code = country_of(client_ip(request))
-        return code if isinstance(code, str) and COUNTRY_RE.match(code) else None
+        with tel.child("geo.lookup"):
+            code = country_of(client_ip(request))
+            found = isinstance(code, str) and COUNTRY_RE.match(code) is not None
+            tel.note({"smilebox.country_found": found})
+        return code if found else None
 
     def smile_info(meta: dict, smile_id: str, person: bool = False) -> dict[str, Any]:
         """What members see about a smile: its id, when, and its country if known. A whitelist:
@@ -729,7 +778,9 @@ def create_app(
                 except FileNotFoundError:
                     continue
         # Embed outside the lock, so uploads and the slideshow carry on meanwhile.
-        found = {i: embed(jpeg) for i, jpeg in batch.items()}
+        with tel.child("faces.backfill.embed"):
+            tel.note({"smilebox.smiles": len(batch)})
+            found = {i: embed(jpeg) for i, jpeg in batch.items()}
         with lock:
             # Again, uncounted: the box may have gone, or the owner been removed, meanwhile.
             meta, _ = authorize(request, box_id, need="owner", action=None)
@@ -750,7 +801,9 @@ def create_app(
             if regroup:
                 # ponytail: average linkage is O(n^3) in numpy, ~1 s at the 500-smile cap, under the
                 # lock; owner-only and rare. Move it outside the lock if boxes grow.
-                people = faces.regroup([i for i in reversed(smile_ids(box_id))], entries)
+                with tel.child("faces.regroup"):
+                    people = faces.regroup([i for i in reversed(smile_ids(box_id))], entries)
+                    tel.note({"smilebox.smiles": len(people)})
                 for i, person in people.items():
                     if entries[i].get("person") != person:
                         entries[i]["person"] = person
@@ -759,6 +812,9 @@ def create_app(
             on_write()
             remaining = sum(1 for i in present if pending(entries.get(i, {})))
         result = {"grouped": done, "failed": failed, "remaining": remaining}
+        tel.note({"smilebox.grouped": done, "smilebox.failed": failed, "smilebox.remaining": remaining})
+        if regroup:
+            tel.note({"smilebox.regrouped": changed})
         return {**result, "regrouped": changed} if regroup else result
 
     def pending(entry: dict[str, Any]) -> bool:
@@ -949,6 +1005,7 @@ def create_app(
             if d.name in permanent_boxes or not expired:
                 boxes.append({"id": d.name, "role": meta["managers"][email], "created": meta["created"]})
         boxes.sort(key=lambda b: b["created"], reverse=True)
+        tel.note({"smilebox.boxes": len(boxes)})
         return {"email": email, "creator": is_creator(email), "boxes": boxes}
 
     # ---- a signed-in guest's own smiles, in any box, from any device ----
@@ -1012,6 +1069,7 @@ def create_app(
                 if entry.get("guest") == tag and (d / f"{smile_id}.jpg").exists():
                     found.append({"box": d.name, **smile_info(meta, smile_id)})
         found.sort(key=lambda f: f["id"], reverse=True)
+        tel.note({"smilebox.smiles": len(found)})
         return {"smiles": found}
 
     @app.get("/me/smiles/{box_id}/{smile_id}")
@@ -1044,10 +1102,25 @@ def create_app(
                 save_sessions()
         return {"signed_out": True}
 
+    # ---- performance telemetry ----
+
+    @app.get("/telemetry/spans")
+    def telemetry_spans(request: Request, since: int = 0) -> JSONResponse:
+        """The telemetry box's owner only (owner key or owner account): the server's timing spans
+        ingested after `since` (ns; 0 for all kept), as an OTLP-JSON ExportTraceServiceRequest.
+        X-Next-Since is the cursor for the next call. See telemetry.py for what a span may hold."""
+        if not telemetry_box:
+            raise HTTPException(404, "Not Found")
+        authorize(request, telemetry_box, need="owner", action="read")
+        body, cursor = tel.export(max(0, since))
+        return JSONResponse(body, headers={"X-Next-Since": str(cursor), "Cache-Control": "no-store"})
+
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, exc: HTTPException) -> JSONResponse:
         return JSONResponse({"error": exc.detail}, status_code=exc.status_code)
 
+    # Span names and http.route may only be one of these templates (never a requested path).
+    tel.routes = frozenset(getattr(r, "path", "") for r in app.routes) - {""} | {UNMATCHED}
     return app
 
 
@@ -1069,4 +1142,5 @@ def app_from_env() -> FastAPI:
         country_of=load_countries(),
         guest_salt=os.environ.get("SMILEBOX_GUEST_SALT", ""),
         face_of=faces.load_faces(),
+        telemetry_box=TELEMETRY_BOX,
     )

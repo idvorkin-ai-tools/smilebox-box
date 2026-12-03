@@ -8,6 +8,7 @@ dependencies = [
     "fastapi>=0.115",
     "maxminddb>=2.6",
     "opencv-python-headless==5.1.0.95",
+    "opentelemetry-sdk>=1.45.3",
     "pillow>=11",
     "pyjwt[crypto]>=2.10",
 ]

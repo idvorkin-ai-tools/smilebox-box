@@ -21,6 +21,9 @@ DBIP_REMOTE = f"/geo/{DBIP_LOCAL.name}"
 FACES_LOCAL = Path(__file__).resolve().parent / "faces.py"
 FACE_MODELS = "/faces"  # YuNet + SFace from opencv_zoo, fetched at build time; faces.py pins their hashes
 volume = modal.Volume.from_name("smilebox-data", create_if_missing=True)
+# The server's timing spans (telemetry.py): a bounded ring that outlives a container, so a span isn't
+# lost when the container scales to zero before the puller on Igor's dev box reads it.
+spans = modal.Dict.from_name("smilebox-telemetry", create_if_missing=True)
 image = (
     modal.Image.debian_slim(python_version="3.12")
     .pip_install(
@@ -37,6 +40,10 @@ image = (
         # server has already re-encoded with Pillow.
         "opencv-python-headless==5.1.0.95",
         "numpy==2.5.5",
+        # Timing spans (telemetry.py). Pinned to uv.lock.
+        "opentelemetry-api==1.45.3",
+        "opentelemetry-sdk==1.45.3",
+        "opentelemetry-semantic-conventions==0.66b3",
     )
     # Download the pinned model files; `python faces.py <dir>` refuses any whose sha256 is wrong, so
     # a changed file fails the build. faces.py is copied in for this one step (it imports only the
@@ -44,7 +51,7 @@ image = (
     .add_local_file(FACES_LOCAL, "/build/faces.py", copy=True)
     .run_commands(f"python /build/faces.py {FACE_MODELS}")
     .add_local_file(DBIP_LOCAL, DBIP_REMOTE)
-    .add_local_python_source("server", "neon_auth", "geo", "faces")
+    .add_local_python_source("server", "neon_auth", "geo", "faces", "telemetry")
 )
 DATA = "/data"
 
@@ -71,7 +78,7 @@ def web() -> "FastAPI":
     from faces import load_faces
     from geo import load_countries
     from neon_auth import NeonAuth
-    from server import API_URL, NEON_AUTH_URL, PERMANENT_BOXES, create_app, creator_emails_from_env
+    from server import API_URL, NEON_AUTH_URL, PERMANENT_BOXES, TELEMETRY_BOX, create_app, creator_emails_from_env
 
     volume.reload()  # start from the committed state, not whatever a previous container left
     return create_app(
@@ -84,6 +91,8 @@ def web() -> "FastAPI":
         country_of=load_countries(Path(DBIP_REMOTE)),
         guest_salt=os.environ["SMILEBOX_GUEST_SALT"],
         face_of=load_faces(Path(FACE_MODELS)),
+        telemetry_box=TELEMETRY_BOX,
+        span_store=spans,
     )
 
 
