@@ -8,6 +8,8 @@ The shared box's id and join key live in the `DEFAULT_BOX` block in `index.html`
 
 Usage counts (anonymous, cookieless) go to a self-hosted [Umami](https://umami.is) on Igor's Modal, with its data in Neon Postgres: dashboard at https://idvorkin--smilebox-umami.us-east.modal.run (login in `~/.config/smilebox/umami-admin` on Igor's dev box, never in this repo). `UMAMI_WEBSITE_ID` and `UMAMI_HOST` in `index.html` point the page at it; an empty `UMAMI_WEBSITE_ID` loads nothing. No faces, keys or box ids are sent, and the on-device box sends no smile counts; see [SECURITY.md](SECURITY.md).
 
+Performance telemetry: each visit sends one `perf` event through the same Umami (detection FPS, P50/P90 frame time, model load and first-smile times, browser family and a CPU bucket; never per frame), and the server keeps timing spans for its own requests (route templates, status, sizes, counts; never ids, keys, IPs, emails or faces) that `analytics/pull_spans.py` pulls into Igor's local OpenTelemetry collector. What is and isn't collected: [SECURITY.md](SECURITY.md#performance-telemetry).
+
 This repo holds both halves: the page (`index.html`, served by GitHub Pages) and the server (one FastAPI file on [Modal](https://modal.com)).
 
 - Site: https://idvorkin-ai-tools.github.io/smilebox-box/
@@ -46,10 +48,14 @@ This repo holds both halves: the page (`index.html`, served by GitHub Pages) and
 | `tests/auth_browser.cjs` | The page's sign-in: email code, Google return and its nonce, co-manager view, "Link to my account", and the "Loading smiles" state on a slow server (Playwright, API stubbed) |
 | `analytics/umami_modal.py` | The self-hosted Umami (official `ghcr.io/umami-software/umami:3.5.0` image) on Modal, app `smilebox-umami` |
 | `analytics/make_secret.py` | Builds the Modal Secret `smilebox-umami` (Neon URLs, `APP_SECRET`) from `analytics/.env.local` without printing values |
+| `telemetry.py`         | Server timing spans: one per request plus the slow parts, a closed attribute allow-list, a bounded ring in a Modal Dict, read back as OTLP-JSON |
+| `analytics/pull_spans.py` | Pulls `/telemetry/spans` into the local OTLP collector on Igor's dev box (stdlib only; exits quietly when the collector is down) |
+| `tests/test_telemetry.py` | Spans per route with their children in one trace, owner-only reads, the cursor, the bounded ring surviving a restart, a failing store, and that no key, session, email, IP, id, query string, error text, embedding or image reaches a span |
+| `tests/test_pull_spans.py` | The puller against the app and a stub collector: forwards, moves the cursor only on success, never calls Smilebox when the collector is down |
 | `analytics/neon.ts`    | Neon project policy (`neon init` / `neon deploy`); `.env.local` it writes is gitignored |
 | `tests/capture_browser.cjs` | Capturing into a shared box: the first auto capture's notice pauses auto capture until "Got it", later ones show "Added. Others can see it.", "Your smiles this visit" removes with each smile's own token, and the on-device box shows none of it (Playwright, API stubbed, fake camera) |
 | `tests/guest_view_browser.cjs` | "View as a guest" on an owner's device: the about card with no owner controls, an upload as a member with the public join key, "Back to my view", localStorage unchanged throughout, and Sign out dropping the session (Playwright, API stubbed, fake camera) |
-| `tests/umami_browser.cjs` | Usage counts: no Umami script while `UMAMI_WEBSITE_ID` is empty, and with it set no box id or key reaches Umami and the on-device box sends no smile (Playwright, all network stubbed) |
+| `tests/umami_browser.cjs` | Usage counts: no Umami script while `UMAMI_WEBSITE_ID` is empty, and with it set no box id or key reaches Umami and the on-device box sends no smile; the `perf` summary is sent once with only its whitelisted fields, and without `smile_ms` in the on-device box (Playwright, all network stubbed) |
 
 ## Run the tests
 
@@ -83,7 +89,7 @@ grep 'box=NtEquRJ9fJYt1MpW#' ~/.config/smilebox/owner-links | sed -nE 's/.*[#&]o
 
 It answers `{"grouped": N, "failed": F, "remaining": R}`; run it again while `remaining` is above 0 (40 smiles a call; a smile that fails 3 times is given up). Smiles uploaded without the page's `X-Consent: 3` (tabs opened before the page update) are never grouped.
 
-After a deploy, `curl https://idvorkin--smilebox.us-east.modal.run/health` should answer `"geo": true` (the DB-IP file loaded and matched its pinned hash); then one upload from a phone should show its flag. To update the DB-IP file, follow the steps at the top of `geo.py`.
+After a deploy, `curl https://idvorkin--smilebox.us-east.modal.run/health` should answer `"geo": true` and `"faces": true` (the DB-IP file loaded and matched its pinned hash); then one upload from a phone should show its flag. To update the DB-IP file, follow the steps at the top of `geo.py`.
 
 The creator account sees "Make a shared box" once signed in. Break-glass: the creator unlocks it on a device by opening `https://idvorkin-ai-tools.github.io/smilebox-box/?local=1#creator=<secret>` once (the button lives in the local box).
 
@@ -98,6 +104,15 @@ MODAL_IMAGE_BUILDER_VERSION=2025.06 uvx modal deploy umami_modal.py
 The Umami image is Alpine, so the Modal image adds Alpine's own Python. It scales to zero; a cold start (start script, migration check, Neon wake) takes 20 to 30 seconds (a minute on the first deploy), and the tracker's request waits for it. To bump Umami, change `UMAMI_IMAGE`, redeploy, and diff the server's `/script.js` against `vendor/umami.js` (payload and `/api/send` must still match).
 
 The sign-in browser test: `NODE_PATH=<dir with playwright>/node_modules node tests/auth_browser.cjs`. Preview the page locally with `python3 -m http.server 4613` and open `http://localhost:4613/` (localhost is in the server's CORS list). The usage-count test: `NODE_PATH=<dir with playwright>/node_modules node tests/umami_browser.cjs`. The capture test: `NODE_PATH=<dir with playwright>/node_modules node tests/capture_browser.cjs [screenshot.png]`. The flags test: `NODE_PATH=<dir with playwright>/node_modules node tests/flags_browser.cjs [shot-prefix]`. The guest sign-in test: `NODE_PATH=<dir with playwright>/node_modules node tests/guests_browser.cjs [screenshot.png]`. The e2e test: `PAGE=http://localhost:4613/ CLIP=<face>.y4m NODE_PATH=<dir with playwright>/node_modules node tests/e2e_browser.cjs`; it never uploads to the shared Smilebox (its upload is blocked, and the owner view is mocked).
+
+## Pull the server's spans (Igor's dev box)
+
+```bash
+analytics/pull_spans.py              # one pull: collector down -> exits 0 without calling Smilebox
+analytics/pull_spans.py --every 900  # every 15 minutes until stopped
+```
+
+It reads the shared Smilebox's owner key from `~/.config/smilebox/owner-links` (never printed), fetches `/telemetry/spans` from where it left off (cursor in `~/.local/state/smilebox/spans-since`), and posts the OTLP-JSON to `http://127.0.0.1:4318/v1/traces` (`SMILEBOX_OTLP_ENDPOINT` to change it). **Each poll wakes the web container**, and a poll more often than every 5 minutes keeps it from ever scaling to zero; the ring holds ~5,000 spans, so a slow poll loses nothing at Smilebox's traffic.
 
 ## API
 
@@ -114,6 +129,7 @@ Every box call sends its key in the `X-Box-Key` header: the join key (view and a
 | `PATCH /boxes/{id}`                  | owner or manager               | Sets `max_smiles` (1 to 500, default 100) and `when_full` (`reject` or `drop_oldest`)    |
 | `POST /boxes/{id}/join-key`          | owner or manager               | New join key; the old one stops working                                                  |
 | `DELETE /boxes/{id}`                 | owner                          | Deletes the box and every smile in it                                                    |
+| `GET /telemetry/spans?since=<cursor>` | the shared Smilebox's owner | The server's timing spans ingested after `since` (0: all kept, up to ~5,000) as OTLP-JSON; `X-Next-Since` is the next cursor |
 | `POST /boxes/{id}/faces/backfill`    | owner                          | Groups up to 40 smiles never looked at for a face, oldest first; answers `{grouped, failed, remaining}`. `?regroup=1` also redoes every person id in the box from the stored embeddings and adds `regrouped` |
 | `PATCH /boxes/{id}/managers`         | owner                          | `{email, role}`: role `manager` or `owner` adds, `null` removes. Signed in with the owner key, your own email as owner links the box to your account |
 | `POST /auth/code`                    | anyone (rate-limited)          | Emails a sign-in code to `{email}`                                                       |
