@@ -114,6 +114,56 @@ async function open(browser, websiteId, url, host = '') {
     await ctx.close()
   }
 
+  // The perf summary: one event a visit, whitelisted fields only, nothing per frame.
+  {
+    const { page, sent, ctx } = await open(browser, 'test-website-id', `${ORIGIN}/?box=${BOX}#k=${KEY}`)
+    await page.waitForFunction(() => window.umami, null, { timeout: 10000 })
+    await page.locator('#join-btn').click({ timeout: 10000 }) // in the shared box, as a guest would be
+    await page.waitForFunction(() => share !== null, null, { timeout: 10000 })
+    await page.waitForTimeout(800) // the pageview and join
+    const before = sent.length
+    await page.evaluate(() => {
+      for (let i = 0; i < 300; i++) perfFrame(10 + (i % 10), 1000 + i * 33.3) // 300 frames at ~30 FPS, 10-19 ms
+      perf.modelMs = 1234
+      perfSmile(1000 + 90 * 33.3)
+    })
+    await page.waitForTimeout(500)
+    check(sent.length === before, 'perf: frames send nothing by themselves')
+    await page.evaluate(() => {
+      sendPerf()
+      sendPerf() // a second call (or pagehide after the timer) sends nothing more
+      window.umami.track('perf', { fps: 30, box: 'AbCdEfGhIjKlMnOp', ua: navigator.userAgent, p50_ms: 1.5, k: 'secret-join-key-xyz' })
+    })
+    await page.waitForTimeout(800)
+    const perfs = sent.map(b => JSON.parse(b).payload).filter(p => p.name === 'perf')
+    check(perfs.length === 2, `perf: one summary, plus the careless call (${perfs.length})`)
+    const d = (perfs[0] && perfs[0].data) || {}
+    const allowed = ['ua', 'device', 'cores', 'delegate', 'frames', 'fps', 'p50_ms', 'p90_ms', 'model_ms', 'smile_ms']
+    check(Object.keys(d).every(f => allowed.includes(f)), `perf: only allowed fields (${Object.keys(d).join(', ')})`)
+    check(d.frames === 300 && d.fps === 30 && d.p50_ms === 15 && d.p90_ms === 19, `perf: frames, FPS and percentiles (${JSON.stringify(d)})`)
+    check(d.model_ms === 1200 && d.smile_ms === 3000, `perf: model and first-smile times, rounded to 100 ms (${d.model_ms}, ${d.smile_ms})`)
+    check(['chrome', 'safari', 'firefox', 'edge', 'samsung', 'other'].includes(d.ua) && ['mobile', 'desktop'].includes(d.device), 'perf: device class is a family and a form factor')
+    check(JSON.stringify(perfs[1] && perfs[1].data) === '{"fps":30}', `perf: a careless call keeps only valid fields (${JSON.stringify(perfs[1] && perfs[1].data)})`)
+    check(![BOX, KEY, OWNER, 'secret', 'Mozilla'].some(s => sent.join('\n').includes(s)), 'perf: no box id, key or user agent string in what Umami got')
+    await ctx.close()
+  }
+
+  // The on-device box's summary leaves out the first-smile time.
+  {
+    const { page, sent, ctx } = await open(browser, 'test-website-id', `${ORIGIN}/?local=1`)
+    await page.waitForFunction(() => window.umami, null, { timeout: 10000 })
+    await page.waitForTimeout(800)
+    await page.evaluate(() => {
+      for (let i = 0; i < 30; i++) perfFrame(20, i * 50)
+      perfSmile(500)
+      sendPerf()
+    })
+    await page.waitForTimeout(800)
+    const p = sent.map(b => JSON.parse(b).payload).find(x => x.name === 'perf')
+    check(p && p.data.fps === 20 && !('smile_ms' in p.data), `local box: perf sent without smile_ms (${p && JSON.stringify(p.data)})`)
+    await ctx.close()
+  }
+
   // UMAMI_HOST set: the same vendored script posts to the self-hosted Umami instead.
   {
     const { page, sent, ctx } = await open(browser, 'test-website-id', `${ORIGIN}/?box=${BOX}#k=${KEY}`, SELF_HOST)

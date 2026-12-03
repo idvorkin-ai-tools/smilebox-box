@@ -1440,8 +1440,29 @@ const UMAMI_HOST = 'https://idvorkin--smilebox-umami.us-east.modal.run'
 const UMAMI_SCRIPT = 'vendor/umami.js'
 // What Umami may see: the page path (never ?box= or #keys), the referring site's origin, and
 // the events below with a box kind of shared/private. Never a box id, key or face.
-const UMAMI_EVENTS = new Set(['join', 'smile', 'undo', 'box_created'])
+const UMAMI_EVENTS = new Set(['join', 'smile', 'undo', 'box_created', 'perf'])
 const UMAMI_BOX_KINDS = new Set(['shared', 'private'])
+// The perf event's fields (see PERFORMANCE SUMMARY below): each one a closed set of words or a
+// whole number in a range. Anything else, or any other field, never leaves the page.
+const intIn = (lo, hi) => v => Number.isInteger(v) && v >= lo && v <= hi
+const oneOf = (...words) => v => words.includes(v)
+const PERF_FIELDS = {
+  ua: oneOf('chrome', 'safari', 'firefox', 'edge', 'samsung', 'other'),
+  device: oneOf('mobile', 'desktop'),
+  cores: oneOf('1-2', '3-4', '5-8', '9+', 'unknown'),
+  delegate: oneOf('GPU', 'CPU'),
+  frames: intIn(0, 100000),
+  fps: intIn(0, 240),
+  p50_ms: intIn(0, 5000),
+  p90_ms: intIn(0, 5000),
+  model_ms: intIn(0, 120000),
+  smile_ms: intIn(0, 600000),
+}
+function cleanPerf(data) {
+  const out = {}
+  for (const [k, ok] of Object.entries(PERF_FIELDS)) if (data && ok(data[k])) out[k] = data[k]
+  return out
+}
 window.smileboxUmamiBeforeSend = (type, payload) => {
   if (type !== 'event' || (payload.name && !UMAMI_EVENTS.has(payload.name))) return false
   const clean = { ...payload, url: location.pathname, referrer: '', title: 'Smilebox' }
@@ -1450,7 +1471,7 @@ window.smileboxUmamiBeforeSend = (type, payload) => {
   } catch (e) {}
   if (clean.referrer === location.origin) clean.referrer = ''
   const box = payload.data && payload.data.box
-  clean.data = UMAMI_BOX_KINDS.has(box) ? { box } : undefined
+  clean.data = payload.name === 'perf' ? cleanPerf(payload.data) : UMAMI_BOX_KINDS.has(box) ? { box } : undefined
   return clean
 }
 if (UMAMI_WEBSITE_ID) {
@@ -1467,13 +1488,94 @@ if (UMAMI_WEBSITE_ID) {
   })
   document.head.appendChild(s)
 }
-function track(name, box) {
+function track(name, data) {
+  // data: a box kind ('shared'/'private'), or the perf event's summary object
   try {
-    window.umami?.track(name, box ? { box } : undefined)
+    window.umami?.track(name, typeof data === 'string' ? { box: data } : data || undefined)
   } catch (e) {}
 }
 const boxKind = id => (id === DEFAULT_BOX.id ? 'shared' : 'private')
 // ---- END USAGE COUNTS ----
+
+// ---- PERFORMANCE SUMMARY (one Umami 'perf' event per visit) ----
+// How fast smile detection runs on this kind of device. Each frame's detection time goes into a
+// preallocated ring in memory (no network per frame); once, 60 s after the first frame or when the
+// tab is hidden or closed if that comes first, the page sends one summary through Umami: browser
+// family, phone or computer, a CPU-count bucket, the MediaPipe delegate, frames seen, detection
+// FPS, P50 and P90 detection time, time to load the model and time from the first frame to the first
+// smile. No ids, keys, photos or face data; the on-device box (?local=1) leaves out the smile time.
+const PERF_RING = 1024 // the last ~30 s of frames at 30 FPS
+const PERF_AFTER_MS = 60000
+const perf = {
+  times: new Float32Array(PERF_RING), // detection ms per frame, newest at (n - 1) % PERF_RING
+  stamps: new Float64Array(PERF_RING), // when each frame's detection finished (performance.now)
+  n: 0,
+  modelMs: null,
+  firstFrame: null,
+  smileMs: null,
+  smileLocal: false,
+  sent: false,
+  timer: null,
+}
+function perfFrame(ms, now) {
+  perf.times[perf.n % PERF_RING] = ms
+  perf.stamps[perf.n % PERF_RING] = now
+  perf.n++
+  if (perf.firstFrame === null) {
+    perf.firstFrame = now
+    perf.timer = setTimeout(sendPerf, PERF_AFTER_MS)
+  }
+}
+function perfSmile(now) {
+  if (perf.smileMs !== null || perf.firstFrame === null) return
+  perf.smileMs = now - perf.firstFrame
+  perf.smileLocal = !share
+}
+function perfDevice() {
+  const ua = navigator.userAgent || ''
+  const family = /SamsungBrowser/.test(ua)
+    ? 'samsung'
+    : /Edg(e|A|iOS)?\//.test(ua)
+      ? 'edge'
+      : /Firefox|FxiOS/.test(ua)
+        ? 'firefox'
+        : /Chrome|CriOS|Chromium/.test(ua)
+          ? 'chrome'
+          : /Safari/.test(ua)
+            ? 'safari'
+            : 'other'
+  const mobile = navigator.userAgentData ? navigator.userAgentData.mobile : /Mobi|Android|iPhone|iPad/.test(ua)
+  const c = navigator.hardwareConcurrency
+  const cores = !c ? 'unknown' : c <= 2 ? '1-2' : c <= 4 ? '3-4' : c <= 8 ? '5-8' : '9+'
+  return { ua: family, device: mobile ? 'mobile' : 'desktop', cores }
+}
+function perfSummary() {
+  const count = Math.min(perf.n, PERF_RING)
+  const sorted = Array.from(perf.times.subarray(0, count)).sort((a, b) => a - b)
+  const pick = q => Math.round(sorted[Math.min(count - 1, Math.floor(q * count))])
+  const newest = perf.stamps[(perf.n - 1) % PERF_RING]
+  const oldest = perf.stamps[perf.n > PERF_RING ? perf.n % PERF_RING : 0]
+  const out = { ...perfDevice(), frames: perf.n }
+  if (delegate === 'GPU' || delegate === 'CPU') out.delegate = delegate
+  // Frames detected over wall time (the camera's pace caps it), not 1000 / detection time.
+  if (count > 1 && newest > oldest) out.fps = Math.min(240, Math.round(((count - 1) * 1000) / (newest - oldest)))
+  if (count) Object.assign(out, { p50_ms: Math.min(5000, pick(0.5)), p90_ms: Math.min(5000, pick(0.9)) })
+  if (perf.modelMs !== null) out.model_ms = Math.min(120000, Math.round(perf.modelMs / 100) * 100)
+  if (perf.smileMs !== null && !perf.smileLocal) out.smile_ms = Math.min(600000, Math.round(perf.smileMs / 100) * 100)
+  return out
+}
+function sendPerf() {
+  if (perf.sent || perf.n < 10) return // too few frames to say anything
+  perf.sent = true
+  clearTimeout(perf.timer)
+  track('perf', perfSummary())
+}
+// Leaving early (tab hidden, closed): send what there is. The tracker posts with keepalive.
+addEventListener('pagehide', sendPerf)
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') sendPerf()
+})
+// ---- END PERFORMANCE SUMMARY ----
 
 // A smile's country (ISO code from the server) as a flag emoji, or '' for none or anything odd.
 const COUNTRY_RE = /^[A-Z]{2}$/
@@ -3066,6 +3168,7 @@ function drawResult(canvas, landmarks, happy) {
   document.getElementById('smile-banner').textContent = smiling ? '😊 Smiling!' : ''
   setCaptureVisible(smiling)
   updateAutoCapture(smiling, performance.now())
+  if (smiling) perfSmile(performance.now())
   if (smiling) {
     // The canvas is the camera's size (often 720+ px wide) shrunk to the
     // screen, so a fixed 14px label ended up ~7px on a phone. Scale it.
@@ -3086,7 +3189,9 @@ function onFrame() {
     lastVideoTime = videoEl.currentTime
     const ts = performance.now()
     const result = faceLandmarker.detectForVideo(videoEl, ts)
-    updateTimeStats(performance.now() - ts)
+    const done = performance.now()
+    updateTimeStats(done - ts)
+    perfFrame(done - ts, done)
 
     const canvas = document.getElementById('overlay')
     // Setting the size also clears last frame's drawing.
@@ -3130,12 +3235,14 @@ async function run() {
   debug.camera = 'granted'
   debug.status = 'loading model'
   showDebug()
+  const modelStart = performance.now()
   try {
     await useDelegate('GPU')
   } catch (e) {
     console.warn('Smilebox: GPU delegate failed, using CPU', e)
     await useDelegate('CPU')
   }
+  perf.modelMs = performance.now() - modelStart
   debug.model = `face landmarker, ${delegate}`
   showDebug()
   requestAnimationFrame(onFrame)
