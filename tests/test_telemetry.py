@@ -298,3 +298,42 @@ def test_an_unreadable_chunk_stops_the_read_instead_of_skipping_it() -> None:
     ring.flush()
     store.broken = "chunk:1"
     assert [s["name"] for s in ring.since(0)] == ["s0", "s1", "s2"]  # chunk 2 isn't returned past the gap
+
+
+def test_only_the_owner_key_reads_spans_never_an_account(tmp_path: Path, clock: Clock) -> None:
+    """Security review 2026-12-03, finding 1: spans cover every box on the server, so an account
+    that owns or co-manages the telemetry box (a role scoped to that one box) must not read them."""
+    c, box, _ = two_apps(tmp_path, clock, {})
+    owner = sign_in(c, "co-owner@example.com")
+    manager = sign_in(c, "co-manager@example.com")
+    for email, role in (("co-owner@example.com", "owner"), ("co-manager@example.com", "manager")):
+        r = c.patch(f"/boxes/{box['box_id']}/managers", json={"email": email, "role": role}, headers=k(box["owner_key"]))
+        assert r.status_code == 200, r.text
+    assert c.get(f"/boxes/{box['box_id']}/smiles", headers=owner).json()["role"] == "owner"  # the role is real
+    for headers in (owner, manager, {**owner, **k(box["join_key"])}, {**owner, **k("nope")}):
+        r = c.get("/telemetry/spans", headers=headers)
+        assert r.status_code == 403, headers
+        assert r.json() == {"error": "no such box, or wrong key"}
+    assert c.get("/telemetry/spans", headers=k(box["owner_key"])).status_code == 200
+
+
+def test_numbers_a_client_chooses_are_bounded(tmp_path: Path, clock: Clock) -> None:
+    """Security review 2026-12-03, finding 2: Content-Length is the client's word, and it reached the
+    span before the 413. A huge number (past OTLP's int64, which would make the collector refuse the
+    whole batch and stall the puller's cursor) or a negative one is dropped, here and for any caller."""
+    c, box, _ = two_apps(tmp_path, clock, {})
+    for value in ("9" * 4000, "-5", "1_000"):
+        c.get("/health", headers={"Content-Length": value})
+    tel = Telemetry(routes=frozenset({"/a"}), flush_every=0)
+    with tel.server_span("GET") as span:
+        span.set_attribute("http.request.body.size", 2**63)
+        span.set_attribute("smilebox.smiles", -1)
+        span.set_attribute("smilebox.boxes", 7)
+        tel.name_request(span, "GET", "/a", 200)
+    (direct,) = tel.export(0)[0]["resourceSpans"][0]["scopeSpans"][0]["spans"]
+    assert attrs(direct).get("smilebox.boxes") == "7"
+    assert "http.request.body.size" not in attrs(direct) and "smilebox.smiles" not in attrs(direct)
+    for s in spans_of(c, box)[0] + [direct]:
+        for a in s["attributes"]:
+            if "intValue" in a["value"]:
+                assert 0 <= int(a["value"]["intValue"]) < 2**53, a

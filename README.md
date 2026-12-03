@@ -50,8 +50,8 @@ This repo holds both halves: the page (`index.html`, served by GitHub Pages) and
 | `analytics/make_secret.py` | Builds the Modal Secret `smilebox-umami` (Neon URLs, `APP_SECRET`) from `analytics/.env.local` without printing values |
 | `telemetry.py`         | Server timing spans: one per request plus the slow parts, a closed attribute allow-list, a bounded ring in a Modal Dict, read back as OTLP-JSON |
 | `analytics/pull_spans.py` | Pulls `/telemetry/spans` into the local OTLP collector on Igor's dev box (stdlib only; exits quietly when the collector is down) |
-| `tests/test_telemetry.py` | Spans per route with their children in one trace, owner-only reads, the cursor, the bounded ring surviving a restart, a failing store, and that no key, session, email, IP, id, query string, error text, embedding or image reaches a span |
-| `tests/test_pull_spans.py` | The puller against the app and a stub collector: forwards, moves the cursor only on success, never calls Smilebox when the collector is down |
+| `tests/test_telemetry.py` | Spans per route with their children in one trace, owner-key-only reads (never an account), whole numbers bounded, the cursor, the bounded ring surviving a restart, a failing store, and that no key, session, email, IP, id, query string, error text, embedding or image reaches a span |
+| `tests/test_pull_spans.py` | The puller against the app and a stub collector: forwards, moves the cursor only on success, never calls Smilebox when the collector is down, never follows a redirect with the key |
 | `analytics/neon.ts`    | Neon project policy (`neon init` / `neon deploy`); `.env.local` it writes is gitignored |
 | `tests/capture_browser.cjs` | Capturing into a shared box: the first auto capture's notice pauses auto capture until "Got it", later ones show "Added. Others can see it.", "Your smiles this visit" removes with each smile's own token, and the on-device box shows none of it (Playwright, API stubbed, fake camera) |
 | `tests/guest_view_browser.cjs` | "View as a guest" on an owner's device: the about card with no owner controls, an upload as a member with the public join key, "Back to my view", localStorage unchanged throughout, and Sign out dropping the session (Playwright, API stubbed, fake camera) |
@@ -112,7 +112,7 @@ analytics/pull_spans.py              # one pull: collector down -> exits 0 witho
 analytics/pull_spans.py --every 900  # every 15 minutes until stopped
 ```
 
-It reads the shared Smilebox's owner key from `~/.config/smilebox/owner-links` (never printed), fetches `/telemetry/spans` from where it left off (cursor in `~/.local/state/smilebox/spans-since`), and posts the OTLP-JSON to `http://127.0.0.1:4318/v1/traces` (`SMILEBOX_OTLP_ENDPOINT` to change it). **Each poll wakes the web container**, and a poll more often than every 5 minutes keeps it from ever scaling to zero; the ring holds ~5,000 spans, so a slow poll loses nothing at Smilebox's traffic.
+It reads the shared Smilebox's owner key from `~/.config/smilebox/owner-links` (never printed; it refuses redirects, so the key goes to Smilebox only), fetches `/telemetry/spans` from where it left off (cursor in `~/.local/state/smilebox/spans-since`), and posts the OTLP-JSON to `http://127.0.0.1:4318/v1/traces` (`SMILEBOX_OTLP_ENDPOINT` to change it). **Each poll wakes the web container**, and a poll more often than every 5 minutes keeps it from ever scaling to zero; the ring holds ~5,000 spans, so a slow poll loses nothing at Smilebox's traffic.
 
 ## API
 
@@ -129,7 +129,7 @@ Every box call sends its key in the `X-Box-Key` header: the join key (view and a
 | `PATCH /boxes/{id}`                  | owner or manager               | Sets `max_smiles` (1 to 500, default 100) and `when_full` (`reject` or `drop_oldest`)    |
 | `POST /boxes/{id}/join-key`          | owner or manager               | New join key; the old one stops working                                                  |
 | `DELETE /boxes/{id}`                 | owner                          | Deletes the box and every smile in it                                                    |
-| `GET /telemetry/spans?since=<cursor>` | the shared Smilebox's owner | The server's timing spans ingested after `since` (0: all kept, up to ~5,000) as OTLP-JSON; `X-Next-Since` is the next cursor |
+| `GET /telemetry/spans?since=<cursor>` | the shared Smilebox's owner key (not an account) | The server's timing spans ingested after `since` (0: all kept, up to ~5,000) as OTLP-JSON; `X-Next-Since` is the next cursor |
 | `POST /boxes/{id}/faces/backfill`    | owner                          | Groups up to 40 smiles never looked at for a face, oldest first; answers `{grouped, failed, remaining}`. `?regroup=1` also redoes every person id in the box from the stored embeddings and adds `regrouped` |
 | `PATCH /boxes/{id}/managers`         | owner                          | `{email, role}`: role `manager` or `owner` adds, `null` removes. Signed in with the owner key, your own email as owner links the box to your account |
 | `POST /auth/code`                    | anyone (rate-limited)          | Emails a sign-in code to `{email}`                                                       |

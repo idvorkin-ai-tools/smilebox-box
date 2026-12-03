@@ -33,6 +33,7 @@ SPAN_CAP = 5000  # spans kept; the oldest chunk goes once more than this are sto
 CHUNK_CAP = 500  # spans per stored chunk (one Dict value)
 FLUSH_EVERY = 30.0  # seconds between background writes of finished spans to the store
 SERVICE = "smilebox"
+MAX_INT = 2**53 - 1  # largest whole number an attribute may hold (exact in a JSON double, too)
 METHODS = frozenset({"GET", "POST", "PATCH", "DELETE", "PUT", "HEAD", "OPTIONS"})
 UNMATCHED = "unmatched"  # the route of a request no route matched (its path is never recorded)
 # Child spans: the slow parts worth seeing on their own.
@@ -269,7 +270,9 @@ class Telemetry:
         if isinstance(rule, frozenset):
             return isinstance(value, str) and value in rule
         if rule is int:
-            return isinstance(value, int) and not isinstance(value, bool)
+            # Non-negative and well inside OTLP's int64: some (Content-Length) are the client's word,
+            # and one out-of-range value makes a collector refuse the whole batch.
+            return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= MAX_INT
         return isinstance(value, rule)
 
     def _allowed_name(self, name: str) -> bool:

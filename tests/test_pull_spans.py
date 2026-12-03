@@ -139,3 +139,47 @@ def test_owner_key_is_read_from_the_owner_link(tmp_path: Path) -> None:
         f"{pull_spans.BOX} (made …) https://x/?box={pull_spans.BOX}#k=join-key&owner=the_owner-key\n"
     )
     assert pull_spans.owner_key(links) == "the_owner-key"
+
+
+def test_the_key_never_follows_a_redirect(tmp_path: Path) -> None:
+    """Security review 2026-12-03, finding 3: urllib re-sends custom headers to wherever a redirect
+    points, so a redirected /telemetry/spans would hand X-Box-Key to another host. The puller refuses."""
+    seen: list[str | None] = []
+
+    class Elsewhere(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            seen.append(self.headers.get("X-Box-Key"))
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            pass
+
+    other = ThreadingHTTPServer(("127.0.0.1", 0), Elsewhere)
+    threading.Thread(target=other.serve_forever, daemon=True).start()
+    target = f"http://127.0.0.1:{other.server_address[1]}/x"
+
+    class Redirect(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(302)
+            self.send_header("Location", target)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            pass
+
+    api = ThreadingHTTPServer(("127.0.0.1", 0), Redirect)
+    threading.Thread(target=api.serve_forever, daemon=True).start()
+    try:
+        with pytest.raises(SystemExit) as e:
+            pull_spans.pull_once(
+                f"http://127.0.0.1:{api.server_address[1]}", Collector().url, tmp_path / "since", key="secret-key-xyz"
+            )
+        assert "302" in str(e.value) and "secret-key-xyz" not in str(e.value)
+        assert seen == []
+    finally:
+        api.shutdown()
+        other.shutdown()

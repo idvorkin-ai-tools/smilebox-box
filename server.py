@@ -1106,12 +1106,21 @@ def create_app(
 
     @app.get("/telemetry/spans")
     def telemetry_spans(request: Request, since: int = 0) -> JSONResponse:
-        """The telemetry box's owner only (owner key or owner account): the server's timing spans
-        ingested after `since` (ns; 0 for all kept), as an OTLP-JSON ExportTraceServiceRequest.
-        X-Next-Since is the cursor for the next call. See telemetry.py for what a span may hold."""
+        """The telemetry box's owner key only: the server's timing spans ingested after `since` (ns;
+        0 for all kept), as an OTLP-JSON ExportTraceServiceRequest. X-Next-Since is the cursor for
+        the next call. See telemetry.py for what a span may hold.
+
+        Not an owner account: spans cover every box on the server, and an account's role is scoped to
+        one box, so a co-owner of the shared Smilebox would see other boxes' traffic (security review
+        2026-12-03, finding 1)."""
         if not telemetry_box:
             raise HTTPException(404, "Not Found")
-        authorize(request, telemetry_box, need="owner", action="read")
+        key = request.headers.get(KEY_HEADER, "")
+        meta = read_meta(telemetry_box)
+        if not key or meta is None or not _matches(key, meta["owner_hash"]):
+            limit(request, "denied")
+            raise HTTPException(403, "no such box, or wrong key")
+        limit(request, "read")
         body, cursor = tel.export(max(0, since))
         return JSONResponse(body, headers={"X-Next-Since": str(cursor), "Cache-Control": "no-store"})
 

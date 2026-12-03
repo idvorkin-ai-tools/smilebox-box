@@ -36,6 +36,17 @@ COLLECTOR = os.environ.get("SMILEBOX_OTLP_ENDPOINT", "http://127.0.0.1:4318")
 STATE = Path(os.environ.get("SMILEBOX_SPANS_STATE", Path.home() / ".local" / "state" / "smilebox" / "spans-since"))
 
 
+class NoRedirects(urllib.request.HTTPRedirectHandler):
+    """urllib re-sends every header, X-Box-Key included, to wherever a redirect points; refuse them,
+    so the 3xx surfaces as an HTTPError (security review 2026-12-03, finding 3)."""
+
+    def redirect_request(self, *args: object, **kwargs: object) -> None:
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirects)
+
+
 class Quiet(Exception):
     """Nothing to do (the collector is down): exit 0 without a word."""
 
@@ -76,7 +87,7 @@ def pull_once(api: str = API, endpoint: str = COLLECTOR, state: Path = STATE, ke
     )
     try:
         # A cold Smilebox container takes a while to start (models, Volume), hence the long timeout.
-        with urllib.request.urlopen(request, timeout=90) as r:
+        with OPENER.open(request, timeout=90) as r:
             body = r.read()
             cursor = int(r.headers.get("X-Next-Since", since))
     except urllib.error.HTTPError as e:
