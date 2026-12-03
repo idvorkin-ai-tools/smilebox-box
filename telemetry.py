@@ -101,6 +101,7 @@ class SpanRing:
         self.lock = threading.Lock()  # pending, index, last ingest time
         self.flush_lock = threading.Lock()  # one flush at a time; store calls happen outside self.lock
         self.pending: list[dict[str, Any]] = []
+        self.tail: list[dict[str, Any]] | None = None  # the newest chunk's spans, once read or written
         self.last_ns = 0
         try:
             saved = self.store.get("index")
@@ -122,22 +123,43 @@ class SpanRing:
         with self.flush_lock:
             with self.lock:
                 batch, self.pending = self.pending, []
-                next_n = self.index[-1][0] + 1 if self.index else 0
+                last = list(self.index[-1]) if self.index else None
             if not batch:
                 return
-            chunks = [batch[i : i + self.chunk_cap] for i in range(0, len(batch), self.chunk_cap)]
+            # Top up the newest chunk before starting another, so the ring stays at about
+            # cap / chunk_cap chunks however often it is flushed (a read is one call per chunk).
+            base: list[dict[str, Any]] = []
+            start_n = last[0] + 1 if last else 0
+            if last and last[1] < self.chunk_cap:
+                if self.tail is None:
+                    try:
+                        self.tail = list(self.store.get(f"chunk:{last[0]}") or [])
+                    except Exception as e:
+                        print(f"smilebox: telemetry chunk unreadable: {type(e).__name__}")
+                if self.tail is not None and len(self.tail) == last[1]:
+                    base, start_n = self.tail, last[0]
+            spans = base + batch
+            chunks = [spans[i : i + self.chunk_cap] for i in range(0, len(spans), self.chunk_cap)]
             written: list[list[int]] = []
             try:
                 for offset, chunk in enumerate(chunks):
-                    self.store[f"chunk:{next_n + offset}"] = chunk
-                    written.append([next_n + offset, len(chunk), chunk[-1]["_i"]])
+                    self.store[f"chunk:{start_n + offset}"] = chunk
+                    written.append([start_n + offset, len(chunk), chunk[-1]["_i"]])
             except Exception as e:
                 print(f"smilebox: telemetry flush failed: {type(e).__name__}")
+                stored_up_to = last[2] if last else 0
                 with self.lock:  # put the unwritten spans back, ahead of newer ones, still bounded
-                    unwritten = [s for c in chunks[len(written) :] for s in c]
+                    unwritten = [s for c in chunks[len(written) :] for s in c if s["_i"] > stored_up_to]
                     self.pending = (unwritten + self.pending)[-self.cap :]
+            if not written:
+                return
             with self.lock:
-                self.index.extend(written)
+                for row in written:
+                    if self.index and self.index[-1][0] == row[0]:
+                        self.index[-1] = row
+                    else:
+                        self.index.append(row)
+                self.tail = chunks[len(written) - 1]
                 dropped = []
                 while len(self.index) > 1 and sum(c for _, c, _ in self.index) > self.cap:
                     dropped.append(self.index.pop(0)[0])
@@ -153,18 +175,21 @@ class SpanRing:
                 print(f"smilebox: telemetry index write failed: {type(e).__name__}")
 
     def since(self, since_ns: int) -> list[dict[str, Any]]:
-        """Stored spans ingested after since_ns, oldest first (call flush() first for the latest)."""
+        """Spans ingested after since_ns, oldest first: the stored ones, then any not yet written (so
+        a store that is down degrades to the in-memory ring). Stops at a chunk it can't read rather
+        than skip it, so a cursor taken from the answer never jumps over unread spans."""
         with self.lock:
             wanted = [n for n, _, newest in self.index if newest > since_ns]
+            unwritten = [s for s in self.pending if s["_i"] > since_ns]
         out: list[dict[str, Any]] = []
         for n in wanted:
             try:
                 chunk = self.store.get(f"chunk:{n}") or []
             except Exception as e:
                 print(f"smilebox: telemetry chunk unreadable: {type(e).__name__}")
-                continue
+                return out
             out.extend(s for s in chunk if s.get("_i", 0) > since_ns)
-        return out
+        return out + unwritten
 
 
 class _ToRing(SpanProcessor):

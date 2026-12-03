@@ -242,6 +242,59 @@ def test_a_failing_store_never_fails_a_request_and_keeps_the_spans(tmp_path: Pat
     c, box, _ = two_apps(tmp_path, clock, store)
     store.down = True
     assert c.get("/health").status_code == 200
-    assert c.get("/telemetry/spans", headers=k(box["owner_key"])).status_code == 200
+    # Store down: the spans still come back, from memory, and the cursor moves past them.
+    spans, cursor, _ = spans_of(c, box)
+    assert [s["name"] for s in spans] == ["GET /health"]
     store.down = False
-    assert "GET /health" in [s["name"] for s in spans_of(c, box)[0]]
+    assert c.get("/health").status_code == 200
+    spans, _, _ = spans_of(c, box, cursor)
+    assert [s["name"] for s in spans] == ["GET /health"]  # the newer one only, no repeat
+    assert sum(len(v) for key, v in store.items() if key.startswith("chunk:")) == 2  # both written now
+
+
+class Counting:
+    """A store that counts reads, and can fail reading one chunk."""
+
+    def __init__(self) -> None:
+        self.data: dict[str, Any] = {}
+        self.gets = 0
+        self.broken = ""
+
+    def get(self, key: str, default: Any = None, /) -> Any:
+        self.gets += 1
+        if key == self.broken:
+            raise ConnectionError("chunk unreadable")
+        return self.data.get(key, default)
+
+    def __setitem__(self, key: str, value: Any, /) -> None:
+        self.data[key] = value
+
+    def pop(self, key: str, /) -> Any:
+        return self.data.pop(key)
+
+
+def test_frequent_small_flushes_keep_the_chunk_count_bounded() -> None:
+    store = Counting()
+    ring = SpanRing(store, cap=50, chunk_cap=10)
+    for n in range(600):  # one span per flush, as with one request every 30 s
+        ring.add(span(n))
+        ring.flush()
+    store.gets = 0
+    kept = ring.since(0)
+    assert store.gets <= 50 // 10 + 2, store.gets
+    assert [s["name"] for s in kept] == [f"s{n}" for n in range(600 - len(kept), 600)] and len(kept) >= 50
+    # A new container tops up the same newest chunk instead of starting one per flush.
+    later = SpanRing(store, cap=50, chunk_cap=10)
+    later.add(span(600))
+    later.flush()
+    assert len(later.index) <= 50 // 10 + 1
+
+
+def test_an_unreadable_chunk_stops_the_read_instead_of_skipping_it() -> None:
+    store = Counting()
+    ring = SpanRing(store, cap=100, chunk_cap=3)
+    for n in range(9):
+        ring.add(span(n))
+    ring.flush()
+    store.broken = "chunk:1"
+    assert [s["name"] for s in ring.since(0)] == ["s0", "s1", "s2"]  # chunk 2 isn't returned past the gap
