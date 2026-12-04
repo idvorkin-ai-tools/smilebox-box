@@ -1138,7 +1138,7 @@ def create_app(
         raw = await read_capped(request, MAX_FRAMES_BYTES)
         try:
             body = json.loads(raw)
-        except ValueError as e:
+        except (ValueError, RecursionError) as e:  # deep nesting fits in 4 KB
             raise HTTPException(400, "send JSON") from e
         visit = camera_visit(body) if isinstance(body, dict) else None
         if visit is None:

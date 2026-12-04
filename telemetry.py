@@ -13,7 +13,7 @@ ring, the Modal Dict and the endpoint only ever hold allowed data):
   that key's allowed values; anything else is dropped;
 - no events, links, status messages or exception text; the resource is built here.
 
-So no box id, smile id, key, session, email, IP, user agent, query string, face embedding or image
+So no box id, smile id, key, session, email, IP, user agent string, query string, face embedding or image
 byte can reach a span, whatever a caller passes to note().
 """
 

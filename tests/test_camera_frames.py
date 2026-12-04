@@ -174,7 +174,7 @@ def test_frames_are_capped_per_kind_keeping_the_slowest(tmp_path: Path, clock: C
 
 def test_junk_and_oversized_posts_are_refused_and_record_nothing(tmp_path: Path, clock: Clock) -> None:
     c, box, _ = two_apps(tmp_path, clock, {})
-    for junk in ("not json", "[1, 2]", "{}", '{"frames": 0}', '{"frames": "10"}', '"frames"'):
+    for junk in ("not json", "[1, 2]", "{}", '{"frames": 0}', '{"frames": "10"}', '"frames"', "[" * 2000 + "]" * 2000):
         assert post(c, junk) == 400, junk
     huge = {**GOOD, "pad": "x" * 5000}
     assert post(c, huge) == 413
