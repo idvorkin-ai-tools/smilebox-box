@@ -1504,6 +1504,7 @@ const boxKind = id => (id === DEFAULT_BOX.id ? 'shared' : 'private')
 // family, phone or computer, a CPU-count bucket, the MediaPipe delegate, frames seen, detection
 // FPS, P50 and P90 detection time, time to load the model and time from the first frame to the first
 // smile. No ids, keys, photos or face data; the on-device box (?local=1) leaves out the smile time.
+// At the same moment it posts a sample of single frame times to the Smilebox server (sendFrameSample).
 const PERF_RING = 1024 // the last ~30 s of frames at 30 FPS
 const PERF_AFTER_MS = 60000
 const perf = {
@@ -1512,6 +1513,7 @@ const perf = {
   n: 0,
   modelMs: null,
   firstFrame: null,
+  firstStart: null,
   smileMs: null,
   smileLocal: false,
   sent: false,
@@ -1523,6 +1525,7 @@ function perfFrame(ms, now) {
   perf.n++
   if (perf.firstFrame === null) {
     perf.firstFrame = now
+    perf.firstStart = now - ms // when the first frame's detection began: the frame sample's offsets count from here
     perf.timer = setTimeout(sendPerf, PERF_AFTER_MS)
   }
 }
@@ -1564,11 +1567,51 @@ function perfSummary() {
   if (perf.smileMs !== null && !perf.smileLocal) out.smile_ms = Math.min(600000, Math.round(perf.smileMs / 100) * 100)
   return out
 }
+// The same visit as spans in Igor's tracing (POST /telemetry/frames on the Smilebox server): the
+// summary plus a sample of single frames, each a detection time and its offset from the first frame.
+// Every frame above the P90 (the slowest 20 at most) and 3 frames each around the P50 and P10 as a
+// baseline. Nothing else: no box id, no smile, no image, no landmarks.
+function perfFrameSample() {
+  const count = Math.min(perf.n, PERF_RING)
+  const byTime = Array.from({ length: count }, (_, i) => i).sort((a, b) => perf.times[a] - perf.times[b])
+  const rank = q => Math.min(count - 1, Math.floor(q * count))
+  const frame = sample => i => ({
+    sample,
+    at_ms: Math.max(0, Math.round(perf.stamps[i] - perf.times[i] - perf.firstStart)),
+    ms: Math.round(perf.times[i] * 10) / 10,
+  })
+  const around = q => byTime.slice(Math.max(0, rank(q) - 1), rank(q) + 2)
+  const p90 = perf.times[byTime[rank(0.9)]]
+  const samples = [
+    ...byTime.filter(i => perf.times[i] > p90).slice(-20).map(frame('slow')),
+    ...around(0.5).map(frame('p50')),
+    ...around(0.1).map(frame('p10')),
+  ]
+  const { smile_ms, ...summary } = perfSummary() // no smile signal here, in any box
+  const newest = perf.stamps[(perf.n - 1) % PERF_RING]
+  const p10 = Math.min(5000, Math.round(perf.times[byTime[rank(0.1)]]))
+  return { ...summary, p10_ms: p10, wall_ms: Math.max(0, Math.round(newest - perf.firstStart)), samples }
+}
+function sendFrameSample() {
+  try {
+    const dnt = window.doNotTrack || navigator.doNotTrack || navigator.msDoNotTrack
+    if (dnt === 1 || dnt === '1' || dnt === 'yes') return // as Umami does
+    // A plain string body goes as text/plain, so this cross-origin post needs no preflight (which
+    // keepalive requests can't reliably make on pagehide).
+    fetch(SMILEBOX_API + '/telemetry/frames', {
+      method: 'POST',
+      body: JSON.stringify(perfFrameSample()),
+      keepalive: true,
+      credentials: 'omit',
+    }).catch(() => {})
+  } catch (e) {}
+}
 function sendPerf() {
   if (perf.sent || perf.n < 10) return // too few frames to say anything
   perf.sent = true
   clearTimeout(perf.timer)
   track('perf', perfSummary())
+  sendFrameSample()
 }
 // Leaving early (tab hidden, closed): send what there is. The tracker posts with keepalive.
 addEventListener('pagehide', sendPerf)

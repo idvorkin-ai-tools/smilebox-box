@@ -175,6 +175,56 @@ async function open(browser, websiteId, url, host = '') {
     await ctx.close()
   }
 
+  // The frame sample: one post a visit to the Smilebox server, as text/plain (no preflight), the
+  // summary plus the frames above the P90 and 3 each around the P50 and P10, nothing else.
+  for (const dnt of [false, true]) {
+    const { page, ctx } = await open(browser, 'test-website-id', `${ORIGIN}/?box=${BOX}#k=${KEY}`)
+    const posts = []
+    await page.route(`${API}/telemetry/frames`, route => {
+      posts.push({ body: route.request().postData() || '', type: route.request().headers()['content-type'] || '' })
+      return route.fulfill({ status: 204, body: '' })
+    })
+    if (dnt) await page.evaluate(() => Object.defineProperty(navigator, 'doNotTrack', { get: () => '1' }))
+    await page.locator('#join-btn').click({ timeout: 10000 })
+    await page.waitForFunction(() => share !== null, null, { timeout: 10000 })
+    await page.evaluate(() => {
+      // 100 frames at ~30 FPS taking 10-19 ms, with 5 slow ones (100-140 ms) at frames 20, 40, ... 100
+      let t = 1000
+      for (let i = 0; i < 105; i++) {
+        const ms = i % 21 === 20 ? 100 + 10 * Math.floor(i / 21) : 10 + (i % 10)
+        t += 33.3
+        perfFrame(ms, t)
+      }
+      perfSmile(2000)
+      sendPerf()
+      sendPerf()
+    })
+    await page.waitForTimeout(500)
+    if (dnt) {
+      check(posts.length === 0, `frames: Do Not Track sends no frame sample (${posts.length})`)
+      await ctx.close()
+      continue
+    }
+    check(posts.length === 1, `frames: one post a visit (${posts.length})`)
+    const post = posts[0] || { body: '{}', type: '' }
+    check(post.type.startsWith('text/plain'), `frames: sent as text/plain, so no preflight (${post.type})`)
+    const d = JSON.parse(post.body)
+    const allowed = ['ua', 'device', 'cores', 'delegate', 'frames', 'fps', 'p10_ms', 'p50_ms', 'p90_ms', 'model_ms', 'wall_ms', 'samples']
+    check(Object.keys(d).every(f => allowed.includes(f)) && !('smile_ms' in d), `frames: only allowed fields (${Object.keys(d).join(', ')})`)
+    check(d.frames === 105 && d.p10_ms === 11 && d.p50_ms === 15 && d.p90_ms === 19, `frames: count and percentiles (${JSON.stringify({ ...d, samples: undefined })})`)
+    const kinds = s => d.samples.filter(x => x.sample === s)
+    const slow = kinds('slow')
+    check(slow.length === 5 && slow.every(x => x.ms >= 100), `frames: every frame above the P90 (${JSON.stringify(slow)})`)
+    check(kinds('p50').length === 3 && kinds('p50').every(x => x.ms >= 14 && x.ms <= 16), `frames: 3 around the P50 (${JSON.stringify(kinds('p50'))})`)
+    check(kinds('p10').length === 3 && kinds('p10').every(x => x.ms >= 10 && x.ms <= 12), `frames: 3 around the P10 (${JSON.stringify(kinds('p10'))})`)
+    // Frame 20 began 20 frames (666 ms) after frame 0 started, less its own time plus frame 0's.
+    const first = slow.find(x => x.ms === 100)
+    check(first && Math.abs(first.at_ms - Math.round(20 * 33.3 - 100 + 10)) <= 1, `frames: offsets from the first frame (${first && first.at_ms})`)
+    check(d.samples.every(x => Object.keys(x).sort().join() === 'at_ms,ms,sample'), 'frames: a sample is only its kind, offset and time')
+    check(![BOX, KEY, 'Mozilla'].some(s => post.body.includes(s)), 'frames: no box id, key or user agent string')
+    await ctx.close()
+  }
+
   await browser.close()
   console.log(failures ? `${failures} FAILED` : 'all passed')
   process.exit(failures ? 1 : 0)

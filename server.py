@@ -44,7 +44,7 @@ from PIL import Image
 
 import faces
 from neon_auth import AuthError, Identity, SignIn, normal_email
-from telemetry import UNMATCHED, Store, Telemetry
+from telemetry import UNMATCHED, Store, Telemetry, camera_visit
 
 MAX_BYTES = 200 * 1024
 MAX_JSON_BYTES = 1024  # a settings change is a few dozen bytes
@@ -106,7 +106,12 @@ RATE_LIMITS = {
     "me": (30, 60),  # /me reads every box's meta.json
     "my_list": (30, 60),  # /me/smiles reads every box's meta.json too; per IP and per account
     "mine": (300, 60),  # a signed-in guest's own smiles: thumbnails and removes; per IP and per account
+    # The page's camera timing, one post a visit and no key: per IP (a party shares one NAT), and in
+    # all, so an hour of posts (at most 27 spans each) can't turn over the ~5,000-span ring.
+    "frames": (30, 3600),
+    "frames_all": (120, 3600),
 }
+MAX_FRAMES_BYTES = 4096  # a visit's report is ~1.5 KB
 
 BOX_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16}$")
 COUNTRY_RE = re.compile(r"^[A-Z]{2}$")
@@ -1123,6 +1128,25 @@ def create_app(
         limit(request, "read")
         body, cursor = tel.export(max(0, since))
         return JSONResponse(body, headers={"X-Next-Since": str(cursor), "Cache-Control": "no-store"})
+
+    @app.post("/telemetry/frames", status_code=204)
+    async def telemetry_frames(request: Request) -> Response:
+        """Anyone's page, once a visit: its camera's frame timing (a summary and a sample of frames),
+        recorded as spans through telemetry.py's allow-list. No key: the data is anonymous and bounded,
+        and rate-limited per IP and in all. The page sends it as text/plain so it needs no preflight."""
+        limit(request, "frames")
+        raw = await read_capped(request, MAX_FRAMES_BYTES)
+        try:
+            body = json.loads(raw)
+        except ValueError as e:
+            raise HTTPException(400, "send JSON") from e
+        visit = camera_visit(body) if isinstance(body, dict) else None
+        if visit is None:
+            raise HTTPException(400, "send a visit's frame timing")
+        if not limiter.allow("*", "frames_all"):
+            raise HTTPException(429, "slow down")
+        tel.record_camera_visit(visit)
+        return Response(status_code=204)
 
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, exc: HTTPException) -> JSONResponse:

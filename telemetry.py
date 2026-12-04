@@ -1,12 +1,13 @@
 """Server performance telemetry: one timing span per request (plus a few child spans for the slow
-parts of an upload or a backfill), kept in a bounded ring and read back as OTLP-JSON by the owner of
+parts of an upload or a backfill), plus one "camera visit" span per visit the page reports (POST
+/telemetry/frames) with a "camera frame" child per sampled frame, kept in a bounded ring and read back as OTLP-JSON by the owner of
 the telemetry box (GET /telemetry/spans). A puller on Igor's dev box forwards them to his own
 OpenTelemetry collector; nothing is pushed anywhere from here.
 
 Privacy is a closed allow-list, applied when a finished span is turned into the stored dict (so the
 ring, the Modal Dict and the endpoint only ever hold allowed data):
 
-- span names come from a fixed set (child spans) or "<METHOD> <route template>", where the template
+- span names come from a fixed set (child and camera spans) or "<METHOD> <route template>", where the template
   is one of the app's own routes ("/boxes/{box_id}/smiles"), never the requested path;
 - attribute keys come from ATTRS; numbers and booleans pass, a string passes only if it is one of
   that key's allowed values; anything else is dropped;
@@ -18,6 +19,7 @@ byte can reach a span, whatever a caller passes to note().
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from collections.abc import Generator
@@ -46,6 +48,24 @@ CHILD_SPANS = frozenset(
         "faces.regroup",  # a backfill's ?regroup=1 clustering
     }
 )
+# The page's camera timing (record_camera_visit): a visit and its sampled frames.
+CAMERA_SPANS = frozenset({"camera visit", "camera frame"})
+UA = frozenset({"chrome", "safari", "firefox", "edge", "samsung", "other"})
+DEVICES = frozenset({"mobile", "desktop"})
+CORES = frozenset({"1-2", "3-4", "5-8", "9+", "unknown"})
+DELEGATES = frozenset({"GPU", "CPU"})
+SAMPLE_CAPS = {"slow": 20, "p50": 3, "p10": 3}  # frames kept per sample kind; the slowest "slow" ones
+# A visit's numbers -> their ceiling, as the page's perfSummary clamps them. Whole numbers, at least 0.
+VISIT_NUMBERS = {
+    "frames": 100_000,
+    "fps": 240,
+    "p10_ms": 5000,
+    "p50_ms": 5000,
+    "p90_ms": 5000,
+    "model_ms": 120_000,
+}
+FRAME_MS = 5000  # one frame's detection time, at most
+WALL_MS = 600_000  # first frame to the report, at most (the page reports 60 s after the first frame)
 # Attribute key -> the type its value must have, or the strings it may take. Nothing else is kept.
 ATTRS: dict[str, type | frozenset[str]] = {
     "http.request.method": METHODS,
@@ -63,7 +83,58 @@ ATTRS: dict[str, type | frozenset[str]] = {
     "smilebox.remaining": int,
     "smilebox.regrouped": int,
     "smilebox.boxes": int,
+    # camera visit: the device class and the summary; camera frame: which sample it is
+    "smilebox.ua": UA,
+    "smilebox.device": DEVICES,
+    "smilebox.cores": CORES,
+    "smilebox.delegate": DELEGATES,
+    **{f"smilebox.{name}": int for name in VISIT_NUMBERS},
+    "smilebox.sample": frozenset(SAMPLE_CAPS),
 }
+
+Frame = tuple[str, float, float]  # (sample kind, offset from the first frame in ms, duration in ms)
+CameraVisit = tuple[dict[str, str | int], float, list[Frame]]  # (visit attributes, wall ms, frames)
+
+
+def _number(value: object, ceiling: float) -> float | None:
+    """A JSON number clamped to 0..ceiling, or None for anything else (bools, strings, NaN, infinity)."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return float(max(0, min(ceiling, value)))  # clamp before float(): a 4,000-digit int can't be one
+
+
+def camera_visit(body: dict[str, Any]) -> CameraVisit | None:
+    """The page's report of one visit, validated: (visit attributes, wall ms, sampled frames).
+    Unknown keys, strings outside their closed sets and non-numbers are dropped, numbers are clamped
+    and frames are capped per kind. None without a frame count, so a junk post records nothing."""
+    frames = _number(body.get("frames"), VISIT_NUMBERS["frames"])
+    if not frames:
+        return None
+    attrs: dict[str, str | int] = {}
+    for key, allowed in (("ua", UA), ("device", DEVICES), ("cores", CORES), ("delegate", DELEGATES)):
+        value = body.get(key)
+        if isinstance(value, str) and value in allowed:
+            attrs[f"smilebox.{key}"] = value
+    for key, ceiling in VISIT_NUMBERS.items():
+        n = _number(body.get(key), ceiling)
+        if n is not None:
+            attrs[f"smilebox.{key}"] = round(n)
+    by_kind: dict[str, list[Frame]] = {kind: [] for kind in SAMPLE_CAPS}
+    samples = body.get("samples")
+    for s in samples[:100] if isinstance(samples, list) else []:
+        kind = s.get("sample") if isinstance(s, dict) else None
+        if not isinstance(kind, str) or kind not in SAMPLE_CAPS:
+            continue
+        at, ms = _number(s.get("at_ms"), WALL_MS), _number(s.get("ms"), FRAME_MS)
+        if at is not None and ms is not None:
+            by_kind[kind].append((kind, at, ms))
+    by_kind["slow"].sort(key=lambda f: -f[2])
+    kept = [f for kind, cap in SAMPLE_CAPS.items() for f in by_kind[kind][:cap]]
+    wall = _number(body.get("wall_ms"), WALL_MS) or 0.0
+    wall = max([wall] + [at + ms for _, at, ms in kept])  # the visit covers every frame in it
+    return attrs, wall, kept
 
 
 class Store(Protocol):
@@ -254,6 +325,22 @@ class Telemetry:
                 span.set_status(Status(StatusCode.ERROR))
                 raise
 
+    def record_camera_visit(self, visit: CameraVisit) -> None:
+        """One visit the page reported (validated by camera_visit), as spans: "camera visit" ending now
+        and lasting from the first frame to the report, with a "camera frame" child per sampled frame
+        at its offset and with its real duration. Anchored to the server's clock, never the client's."""
+        attrs, wall_ms, frames = visit
+        self._start_flusher()  # /telemetry/* makes no request span, which is what starts it otherwise
+        end = time.time_ns()
+        start = end - round(wall_ms * 1e6)
+        parent = self.tracer.start_span("camera visit", start_time=start, attributes=attrs)
+        ctx = trace.set_span_in_context(parent)
+        for kind, at_ms, ms in frames:
+            at = start + round(at_ms * 1e6)
+            child = self.tracer.start_span("camera frame", ctx, start_time=at, attributes={"smilebox.sample": kind})
+            child.end(end_time=at + round(ms * 1e6))
+        parent.end(end_time=end)
+
     def note(self, attrs: dict[str, int | bool]) -> None:
         """Counts or flags on the current span, e.g. note({"smilebox.smiles": 3}). A key not in ATTRS
         is dropped when the span is stored."""
@@ -276,7 +363,7 @@ class Telemetry:
         return isinstance(value, rule)
 
     def _allowed_name(self, name: str) -> bool:
-        if name in CHILD_SPANS:
+        if name in CHILD_SPANS or name in CAMERA_SPANS:
             return True
         method, _, route = name.partition(" ")
         return (method in METHODS or method == "OTHER") and route in self.routes
